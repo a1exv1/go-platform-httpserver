@@ -134,7 +134,7 @@ return fmt.Errorf("httpserver: stop: forced close: %w", context.DeadlineExceeded
 **Files:** Create `request.go` (state, `SetOutcome`, `Outcome`, `RequestID`), `requestid.go`, `request_test.go`, `requestid_test.go`.
 
 **Interfaces:**
-- Produces: `type Outcome struct{ Status int; Code string; Err error }`, `func SetOutcome(ctx, Outcome)`, `func RequestID(ctx) string`; неэкспортируемые `type requestState struct{ mu sync.Mutex; outcome Outcome; route string; stopping <-chan struct{}; requestID, clientRequestID string }`, `func stateFrom(ctx) *requestState`, `func routeOf(pattern string) string` (отрезает метод и хост).
+- Produces: `type Outcome struct{ Status int; Code string; Err error; Level slog.Leveler }`, `func SetOutcome(ctx, Outcome)`, `func RequestID(ctx) string`; неэкспортируемые `type requestState struct{ mu sync.Mutex; outcome Outcome; route string; stopping <-chan struct{}; requestID, clientRequestID string }`, `func stateFrom(ctx) *requestState`, `func routeOf(pattern string) string` (отрезает метод и хост).
 
 - [ ] **Step 1: тесты:**
   - `TestRouteOf`: `"GET /files/{id}"`→`/files/{id}`; `"GET api.local/files/{id}"`→`/files/{id}`; `"/x/"`→`/x/`; `"api.local/"`→`/`; `""`→`""`.
@@ -156,7 +156,7 @@ return fmt.Errorf("httpserver: stop: forced close: %w", context.DeadlineExceeded
   - `TestRecoverBeforeHeaders`: паника → 500, пустое тело, в логе запись Error со `stack`, access-log `err` с текстом паники.
   - `TestRecoverAfterHeaders`: `WriteHeader(200)`, `Write`, `Flush`, паника → клиент получает ошибку чтения тела (HTTP/1: `unexpected EOF`; h2c: ошибка потока), стек в логе.
   - `TestRecoverAbortHandler`: `panic(http.ErrAbortHandler)` → обрыв, стек не логируется.
-  - `TestAccessLog` (таблица, `slog` в буфер JSON): 200 → Info; 404 → Warn; 503 → Error; 200 + `SetOutcome{Status: 503, Code: "unavailable", Err: e}` → Error, `code=unavailable`, `err` есть; поля `method, path, route, status, duration, request_size, response_size, remote_addr, user_agent, request_id`; `path` для `/x?token=s` — `/x`; в записи нет `token`, тела и заголовков.
+  - `TestAccessLog` (таблица, `slog` в буфер JSON): 200 → Info; 404 → Warn; 503 → Error; 200 + `SetOutcome{Status: 503, Code: "unavailable", Err: e}` → Error, `code=unavailable`, `err` есть; `SetOutcome{Status: 501, Code: "unimplemented", Level: slog.LevelWarn}` → Warn; поля `method, path, route, status, duration, request_size, response_size, remote_addr, user_agent, request_id`; `path` для `/x?token=s` — `/x`; в записи нет `token`, тела и заголовков.
 - [ ] **Step 2–4:** FAIL → реализовать → PASS. **Commit:** `feat: add panic recovery and access log`.
 
 ### Task 8: Телеметрия
