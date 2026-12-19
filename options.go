@@ -36,6 +36,13 @@ func defaultOptions() options {
 // WithLogger задаёт логгер сервера: в него пишут access-log, стеки паник
 // обработчиков (Error) и ErrorLog net/http (уровень Warn). nil — slog.Default().
 // Применяется и к debug-серверу.
+//
+// request_id и trace_id попадают в записи, только если логгер создан
+// logx.New (go-platform-core): его хендлер берёт request_id из ctx
+// (logx.With), а trace_id и span_id — из спана в ctx. Логгер на обычном
+// хендлере slog их не пишет. Дополнительный хендлер (например, мост OTel Logs)
+// подключают к логгеру logx опцией logx.WithHandler: он получает request_id,
+// но не trace_id (мост OTel Logs берёт его из ctx сам).
 func WithLogger(l *slog.Logger) Option {
 	return func(o *options) {
 		if l == nil {
