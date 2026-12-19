@@ -1,0 +1,32 @@
+# Локальная часть конфига golangci-lint: task lint-config дописывает её к эталону, встроенному
+# в platform-ci (слои hygiene и golden-path), и собирает .golangci.yml (не коммитится).
+# Правила depguard — прямые импорты httpserver; имена с префиксом local-. Транзитивный граф
+# проверяет internal/archtest.
+linters:
+  settings:
+    depguard:
+      rules:
+        local-httpserver:
+          list-mode: lax
+          files:
+            - "$all"
+            - "!$test"
+          deny:
+            - pkg: connectrpc.com
+              desc: адаптер Connect живёт в модуле go-platform-connect, ядро его не импортирует
+            - pkg: google.golang.org/protobuf
+              desc: ядро нейтрально к транспорту RPC и не знает protobuf
+            - pkg: google.golang.org/grpc
+              desc: ядро нейтрально к транспорту RPC и не знает gRPC
+            - pkg: go.opentelemetry.io/otel/sdk
+              desc: в библиотеке только OTel API; SDK подключает сервис (и тесты)
+            - pkg: go.opentelemetry.io/contrib
+              desc: contrib разрешён только в otelx
+            - pkg: github.com/prometheus/client_golang
+              desc: метрики идут через OTel API, Prometheus-клиент только в otelx
+            - pkg: github.com/a1exv1/go-platform-otelx
+              desc: модули технологий не зависят друг от друга
+            - pkg: github.com/a1exv1/go-platform-pg
+              desc: модули технологий не зависят друг от друга
+            - pkg: github.com/a1exv1/go-platform-connect
+              desc: адаптер зависит от httpserver, а не наоборот
