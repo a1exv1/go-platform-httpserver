@@ -36,9 +36,16 @@ func newRequestID() string {
 
 // requestID — звено request-id: берёт допустимый входящий X-Request-Id или
 // создаёт новый, кладёт его в состояние, в логовый контекст и в ответ.
+// При IgnoreRemoteContext id всегда новый, а допустимый входящий попадает в
+// access-log как client_request_id.
 func (s *Server) requestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get(requestIDHeader)
+		var clientID string
+		if s.cfg.IgnoreRemoteContext && validRequestID(id) {
+			clientID = id
+			id = ""
+		}
 		if !validRequestID(id) {
 			id = newRequestID()
 		}
@@ -47,6 +54,7 @@ func (s *Server) requestID(next http.Handler) http.Handler {
 		if st := stateFrom(ctx); st != nil {
 			st.mu.Lock()
 			st.requestID = id
+			st.clientRequestID = clientID
 			st.mu.Unlock()
 		}
 		ctx = logx.With(ctx, slog.String("request_id", id))

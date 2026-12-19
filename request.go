@@ -16,7 +16,8 @@ type Outcome struct {
 	Status int
 	// Code — error.type в метрике и спане ("not_found"); пусто — по Status.
 	Code string
-	// Err — причина: только в access-log, клиенту не уходит никогда.
+	// Err — причина: только в access-log. Клиенту не уходит никогда, в спан и
+	// метрики не попадает (текст может содержать секреты).
 	Err error
 	// Level — уровень access-log; nil — выводится из Status. Пример:
 	// Unimplemented — 501, но Warn (ошибка клиента).
@@ -31,7 +32,7 @@ type requestState struct {
 	route           string
 	stopping        <-chan struct{}
 	requestID       string
-	clientRequestID string // пишет звено telemetry (IgnoreRemoteContext)
+	clientRequestID string // присланный X-Request-Id при IgnoreRemoteContext
 }
 
 // snapshot возвращает итог, маршрут и присланный клиентом request-id.

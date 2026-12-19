@@ -3,6 +3,11 @@ package httpserver
 import (
 	"log/slog"
 	"net/http"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Option настраивает Server в New и NewDebug.
@@ -11,6 +16,12 @@ type Option func(*options)
 type options struct {
 	logger     *slog.Logger
 	middleware []func(http.Handler) http.Handler
+
+	// nil — глобальный провайдер или пропагатор OTel; его берут при сборке
+	// цепочки (первый Handler или Start), а не в New.
+	tracerProvider trace.TracerProvider
+	meterProvider  metric.MeterProvider
+	propagator     propagation.TextMapPropagator
 }
 
 func defaultOptions() options {
@@ -41,4 +52,50 @@ func WithMiddleware(mw ...func(http.Handler) http.Handler) Option {
 	return func(o *options) {
 		o.middleware = append(o.middleware, mw...)
 	}
+}
+
+// WithTracerProvider задаёт провайдер трассировки звена telemetry. nil —
+// otel.GetTracerProvider() на момент сборки цепочки (первый Handler или
+// Start): глобальный провайдер, заданный после New, но до Start, тоже
+// подхватывается. Debug-сервер опцию игнорирует.
+func WithTracerProvider(tp trace.TracerProvider) Option {
+	return func(o *options) { o.tracerProvider = tp }
+}
+
+// WithMeterProvider задаёт провайдер метрик звена telemetry. nil —
+// otel.GetMeterProvider() на момент сборки цепочки. Debug-сервер опцию
+// игнорирует.
+func WithMeterProvider(mp metric.MeterProvider) Option {
+	return func(o *options) { o.meterProvider = mp }
+}
+
+// WithPropagator задаёт пропагатор, которым звено telemetry извлекает
+// контекст из заголовков запроса (Extract). nil — otel.GetTextMapPropagator()
+// на момент сборки цепочки. Debug-сервер опцию игнорирует.
+func WithPropagator(p propagation.TextMapPropagator) Option {
+	return func(o *options) { o.propagator = p }
+}
+
+// resolvedTracerProvider — провайдер из опции или глобальный.
+func (o *options) resolvedTracerProvider() trace.TracerProvider {
+	if o.tracerProvider != nil {
+		return o.tracerProvider
+	}
+	return otel.GetTracerProvider()
+}
+
+// resolvedMeterProvider — провайдер из опции или глобальный.
+func (o *options) resolvedMeterProvider() metric.MeterProvider {
+	if o.meterProvider != nil {
+		return o.meterProvider
+	}
+	return otel.GetMeterProvider()
+}
+
+// resolvedPropagator — пропагатор из опции или глобальный.
+func (o *options) resolvedPropagator() propagation.TextMapPropagator {
+	if o.propagator != nil {
+		return o.propagator
+	}
+	return otel.GetTextMapPropagator()
 }

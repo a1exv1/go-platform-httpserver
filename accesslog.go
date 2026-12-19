@@ -5,8 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
-
-	"github.com/a1exv1/go-platform-httpserver/internal/respwriter"
 )
 
 // accessLogMessage — сообщение записи access-log.
@@ -24,7 +22,7 @@ const accessLogMessage = "http request"
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		rw := respwriter.Wrap(w)
+		rw := wrapResponse(w)
 		var body *countingBody
 		if r.Body != nil && r.Body != http.NoBody {
 			body = &countingBody{ReadCloser: r.Body}

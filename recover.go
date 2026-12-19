@@ -25,14 +25,11 @@ const panicMessage = "http handler panic"
 // После успешного Hijack заголовки считаются отправленными: recover не пишет
 // в захваченное соединение, а только пробрасывает http.ErrAbortHandler.
 //
-// Обёртку ResponseWriter создаёт access-log; без него (debug-сервер) recover
+// Обёртку ResponseWriter создаёт telemetry; без неё (debug-сервер) recover
 // оборачивает сам.
 func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rw, ok := w.(*respwriter.Writer)
-		if !ok {
-			rw = respwriter.Wrap(w)
-		}
+		rw := wrapResponse(w)
 		defer func() {
 			v := recover()
 			if v == nil {
