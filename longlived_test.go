@@ -45,7 +45,7 @@ func TestLongLivedSurvivesWriteTimeout(t *testing.T) {
 			cfg := testConfig()
 			cfg.WriteTimeout = 200 * time.Millisecond
 			logger, buf := newTestLogger()
-			s, err := New(cfg, WithLogger(logger))
+			s, err := New(cfg, quiet, WithLogger(logger))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +115,7 @@ func TestStopping(t *testing.T) {
 	t.Parallel()
 
 	entered := make(chan struct{})
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}

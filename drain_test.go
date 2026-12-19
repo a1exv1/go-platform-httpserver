@@ -128,7 +128,7 @@ func slowServer(t *testing.T) (s *Server, base string, entered <-chan struct{}, 
 	releasec := make(chan struct{})
 	var once sync.Once
 	release = func() { once.Do(func() { close(releasec) }) }
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestStateSetsConnectionClose(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			s, err := New(Config{})
+			s, err := New(Config{}, quiet)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -329,7 +329,7 @@ func TestDrainDuringStop(t *testing.T) {
 func TestDrainIdempotentAndSafe(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestDrainIdempotentAndSafe(t *testing.T) {
 func TestDrainAfterStop(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestDrainAfterStop(t *testing.T) {
 func TestDrainConcurrentWithStop(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}

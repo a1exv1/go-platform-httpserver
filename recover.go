@@ -15,11 +15,15 @@ const panicMessage = "http handler panic"
 
 // recoverer — звено recover. Паника до отправки заголовков: ответ 500 без
 // тела, стек — отдельной записью Error, Outcome{Status: 500, Err}. Паника
-// после заголовков: стек в лог, Outcome{Err, Level: Error}, затем
+// после заголовков: стек в лог, Outcome{Status: 500, Err, Level: Error}
+// (статус клиенту уже ушёл, но спан — ошибка), затем
 // panic(http.ErrAbortHandler) — net/http рвёт соединение (HTTP/1) или поток
 // (HTTP/2), и клиент не примет обрезанный ответ за успешный.
 // http.ErrAbortHandler от обработчика пробрасывается без стека; в Outcome.Err
 // он попадает, только если причина ещё не задана.
+//
+// После успешного Hijack заголовки считаются отправленными: recover не пишет
+// в захваченное соединение, а только пробрасывает http.ErrAbortHandler.
 //
 // Обёртку ResponseWriter создаёт access-log; без него (debug-сервер) recover
 // оборачивает сам.
@@ -62,7 +66,9 @@ func (s *Server) handlePanic(rw *respwriter.Writer, r *http.Request, v any) {
 
 	if rw.WroteHeader() {
 		if st != nil {
-			st.updateOutcome(func(o *Outcome) { *o = Outcome{Err: cause, Level: slog.LevelError} })
+			st.updateOutcome(func(o *Outcome) {
+				*o = Outcome{Status: http.StatusInternalServerError, Err: cause, Level: slog.LevelError}
+			})
 		}
 		panic(http.ErrAbortHandler)
 	}

@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +10,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/a1exv1/go-platform-core/buildinfo"
 	"github.com/a1exv1/go-platform-core/logx"
@@ -21,14 +26,33 @@ const accessLogMsg = "http request"
 
 // logBuffer — потокобезопасный буфер для логов сервера.
 type logBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	notify chan struct{} // сигнал о новой записи, ёмкость 1
 }
 
 func (b *logBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	select {
+	case b.notify <- struct{}{}:
+	default:
+	}
+	return b.buf.Write(p) //nolint:wrapcheck // тест
+}
+
+// waitFor ждёт запись с сообщением msg: сервер пишет лог в своей горутине.
+func (b *logBuffer) waitFor(t *testing.T, msg string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for len(b.find(t, msg)) == 0 {
+		select {
+		case <-b.notify:
+		case <-ctx.Done():
+			t.Fatalf("no %q record; log:\n%s", msg, b.String())
+		}
+	}
 }
 
 func (b *logBuffer) String() string {
@@ -76,7 +100,7 @@ func (b *logBuffer) accessRecord(t *testing.T) map[string]any {
 // newTestLogger — логгер logx (JSON, уровень Debug) в буфер: как у сервиса,
 // с request_id из ctx.
 func newTestLogger() (*slog.Logger, *logBuffer) {
-	buf := &logBuffer{}
+	buf := &logBuffer{notify: make(chan struct{}, 1)}
 	l := logx.New(logx.Config{Level: slog.LevelDebug}, buildinfo.Info{Name: "test"}, logx.WithWriter(buf))
 	return l, buf
 }
@@ -317,5 +341,43 @@ func TestOutcomeErrNotInResponse(t *testing.T) {
 				t.Errorf("access-log err must carry the cause; log:\n%s", buf.String())
 			}
 		})
+	}
+}
+
+// TestAccessLogReadFrom — io.Copy файла через всю цепочку (HTTP/1,
+// Content-Length): тело целое, response_size верный.
+func TestAccessLogReadFrom(t *testing.T) {
+	t.Parallel()
+
+	content := strings.Repeat("0123456789", 10_000)
+	path := filepath.Join(t.TempDir(), "f.bin")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base, buf := startLogged(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f, err := os.Open(path) //nolint:gosec // путь теста
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer f.Close() //nolint:errcheck // тест
+		w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+		if _, err := io.Copy(w, f); err != nil {
+			t.Error(err)
+		}
+	}))
+
+	resp, err := get(t.Context(), newClient(t, false), base+"/p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // тест
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || string(got) != content {
+		t.Fatalf("body len=%d err=%v; want %d bytes intact", len(got), err, len(content))
+	}
+	buf.waitFor(t, accessLogMsg)
+	if a := buf.accessRecord(t); a["response_size"] != float64(len(content)) || a["status"] != 200.0 {
+		t.Errorf("response_size=%v status=%v; want %d 200", a["response_size"], a["status"], len(content))
 	}
 }

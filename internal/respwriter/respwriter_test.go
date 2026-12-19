@@ -1,9 +1,14 @@
 package respwriter_test
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/a1exv1/go-platform-httpserver/internal/respwriter"
@@ -128,5 +133,100 @@ func TestWriterFlusherAndHijacker(t *testing.T) {
 	}
 	if _, _, err := h.Hijack(); !errors.Is(err, http.ErrNotSupported) {
 		t.Errorf("Hijack on recorder err = %v, want ErrNotSupported", err)
+	}
+}
+
+// plainWriter — ResponseWriter без Flush, Hijack и ReadFrom.
+type plainWriter struct {
+	h    http.Header
+	body bytes.Buffer
+}
+
+func (w *plainWriter) Header() http.Header         { return w.h }
+func (w *plainWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
+func (w *plainWriter) WriteHeader(int)             {}
+
+func TestWriterFlushError(t *testing.T) {
+	t.Parallel()
+
+	w := respwriter.Wrap(&plainWriter{h: http.Header{}})
+	if err := http.NewResponseController(w).Flush(); !errors.Is(err, http.ErrNotSupported) {
+		t.Errorf("controller Flush err = %v, want ErrNotSupported", err)
+	}
+	if w.WroteHeader() || w.Status() != 0 {
+		t.Errorf("failed Flush marked headers: status=%d wroteHeader=%v", w.Status(), w.WroteHeader())
+	}
+}
+
+// readerFromWriter — ResponseWriter с ReadFrom, как у net/http.
+type readerFromWriter struct {
+	*httptest.ResponseRecorder
+	called bool
+}
+
+func (w *readerFromWriter) ReadFrom(src io.Reader) (int64, error) {
+	w.called = true
+	return io.Copy(w.ResponseRecorder, src)
+}
+
+func TestWriterReadFrom(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		inner    http.ResponseWriter
+		delegate bool
+	}{
+		{name: "inner ReaderFrom", inner: &readerFromWriter{ResponseRecorder: httptest.NewRecorder()}, delegate: true},
+		{name: "no ReaderFrom", inner: &plainWriter{h: http.Header{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			w := respwriter.Wrap(tt.inner)
+			rf, ok := any(w).(io.ReaderFrom)
+			if !ok {
+				t.Fatal("Writer must implement io.ReaderFrom")
+			}
+			n, err := rf.ReadFrom(strings.NewReader("hello"))
+			if err != nil || n != 5 {
+				t.Fatalf("ReadFrom = %d, %v; want 5, nil", n, err)
+			}
+			if w.Written() != 5 || w.Status() != http.StatusOK || !w.WroteHeader() {
+				t.Errorf("written=%d status=%d wroteHeader=%v; want 5 200 true", w.Written(), w.Status(), w.WroteHeader())
+			}
+			if rfw, ok := tt.inner.(*readerFromWriter); ok {
+				if !rfw.called || rfw.Body.String() != "hello" {
+					t.Errorf("inner ReadFrom called=%v body=%q", rfw.called, rfw.Body.String())
+				}
+			} else if pw := tt.inner.(*plainWriter); pw.body.String() != "hello" {
+				t.Errorf("body = %q, want hello", pw.body.String())
+			}
+		})
+	}
+}
+
+// hijackWriter — ResponseWriter, у которого Hijack удаётся.
+type hijackWriter struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (w *hijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+func TestWriterHijackSuccess(t *testing.T) {
+	t.Parallel()
+
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() { _ = c1.Close(); _ = c2.Close() })
+	w := respwriter.Wrap(&hijackWriter{ResponseRecorder: httptest.NewRecorder(), conn: c1})
+	if _, _, err := w.Hijack(); err != nil {
+		t.Fatalf("Hijack: %v", err)
+	}
+	if w.Status() != http.StatusSwitchingProtocols || !w.WroteHeader() {
+		t.Errorf("after Hijack status=%d wroteHeader=%v; want 101 true", w.Status(), w.WroteHeader())
 	}
 }

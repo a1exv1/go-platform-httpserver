@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -209,4 +210,124 @@ func protoName(h2c bool) string {
 		return "h2c"
 	}
 	return "http1"
+}
+
+// serveRepanic вызывает цепочку и возвращает значение паники, вышедшей из
+// неё (net/http обработал бы его сам).
+func serveRepanic(h http.Handler, w http.ResponseWriter, r *http.Request) (v any) {
+	defer func() { v = recover() }()
+	h.ServeHTTP(w, r)
+	return nil
+}
+
+// TestRecoverAfterHeadersOutcome — после заголовков итог получает Status 500 и
+// Level Error: телеметрия пометит спан ошибкой.
+func TestRecoverAfterHeadersOutcome(t *testing.T) {
+	t.Parallel()
+
+	var st *requestState
+	logger, buf := newTestLogger()
+	s, err := New(Config{}, WithLogger(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/p", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st = stateFrom(r.Context())
+		SetOutcome(r.Context(), Outcome{Code: "stale", Level: slog.LevelInfo})
+		_, _ = io.WriteString(w, "partial")
+		panic("boom")
+	}))
+	v := serveRepanic(s.Handler(), httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/p", nil))
+	if v != http.ErrAbortHandler { //nolint:errorlint // сравниваем значение паники
+		t.Fatalf("panic = %v, want http.ErrAbortHandler", v)
+	}
+	o := st.outcome
+	if o.Status != http.StatusInternalServerError || o.Level != slog.LevelError || o.Code != "" || o.Err == nil {
+		t.Errorf("outcome = %+v, want Status 500, Level Error, no Code, Err set", o)
+	}
+	if a := buf.accessRecord(t); a["level"] != "ERROR" || a["status"] != 200.0 {
+		t.Errorf("access-log level=%v status=%v; want ERROR 200", a["level"], a["status"])
+	}
+}
+
+// TestRecoverAbortBeforeHeaders — ErrAbortHandler до заголовков: ответа нет,
+// access-log пишет status 0 с уровнем Warn.
+func TestRecoverAbortBeforeHeaders(t *testing.T) {
+	t.Parallel()
+
+	logger, buf := newTestLogger()
+	s, err := New(Config{}, WithLogger(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/p", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	v := serveRepanic(s.Handler(), httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/p", nil))
+	if v != http.ErrAbortHandler { //nolint:errorlint // сравниваем значение паники
+		t.Fatalf("panic = %v, want http.ErrAbortHandler", v)
+	}
+	if a := buf.accessRecord(t); a["status"] != 0.0 || a["level"] != "WARN" {
+		t.Errorf("access-log status=%v level=%v; want 0 WARN", a["status"], a["level"])
+	}
+	if len(buf.find(t, panicMsg)) != 0 {
+		t.Error("ErrAbortHandler must not log a stack")
+	}
+}
+
+// TestRecoverPanicInMiddleware — паника в звене WithMiddleware: 500, стек.
+func TestRecoverPanicInMiddleware(t *testing.T) {
+	t.Parallel()
+
+	mw := func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("auth boom") })
+	}
+	logger, buf := newTestLogger()
+	s, err := New(Config{}, WithLogger(logger), WithMiddleware(mw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/p", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler must not run") }))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/p", nil))
+	if rec.Code != http.StatusInternalServerError || rec.Body.Len() != 0 {
+		t.Errorf("status=%d body=%q, want 500 empty", rec.Code, rec.Body.String())
+	}
+	assertPanicLogged(t, buf, rec.Header().Get("X-Request-Id"))
+	if a := buf.accessRecord(t); a["err"] != "panic: auth boom" {
+		t.Errorf("access-log err = %v, want panic: auth boom", a["err"])
+	}
+}
+
+// TestRecoverAfterHijack — паника после Hijack: recover не зовёт
+// WriteHeader(500) на захваченном соединении, access-log пишет 101.
+func TestRecoverAfterHijack(t *testing.T) {
+	t.Parallel()
+
+	base, buf := startLogged(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close() //nolint:errcheck // тест
+		_, _ = brw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+		_ = brw.Flush()
+		panic("boom")
+	}))
+	resp, err := get(t.Context(), newClient(t, false), base+"/p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close() //nolint:errcheck // тест
+	if b, err := io.ReadAll(resp.Body); err != nil || string(b) != "ok" {
+		t.Fatalf("body=%q err=%v; want ok", b, err)
+	}
+	buf.waitFor(t, accessLogMsg)
+
+	assertPanicLogged(t, buf, "")
+	if strings.Contains(buf.String(), "hijacked") {
+		t.Errorf("WriteHeader called on hijacked connection:\n%s", buf.String())
+	}
+	if a := buf.accessRecord(t); a["status"] != 101.0 {
+		t.Errorf("access-log status = %v, want 101", a["status"])
+	}
 }

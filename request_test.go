@@ -38,7 +38,7 @@ func TestRouteKnownBeforeMiddleware(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 		})
 	}
-	s, err := New(Config{}, WithMiddleware(auth))
+	s, err := New(Config{}, quiet, WithMiddleware(auth))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestSetOutcomeConcurrent(t *testing.T) {
 
 	const n = 50
 	var st *requestState
-	s, err := New(Config{})
+	s, err := New(Config{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestSetOutcomeLastWins(t *testing.T) {
 	t.Parallel()
 
 	var st *requestState
-	s, err := New(Config{})
+	s, err := New(Config{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestWithMiddlewareOrder(t *testing.T) {
 			})
 		}
 	}
-	s, err := New(Config{}, WithMiddleware(mk("a"), mk("b")), WithMiddleware(mk("c")))
+	s, err := New(Config{}, quiet, WithMiddleware(mk("a"), mk("b")), WithMiddleware(mk("c")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestRouteEmptyForConnect(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	}
-	s, err := New(Config{}, WithMiddleware(mark))
+	s, err := New(Config{}, quiet, WithMiddleware(mark))
 	if err != nil {
 		t.Fatal(err)
 	}

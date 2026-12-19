@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -18,6 +19,10 @@ var (
 	_ lifecycle.Component = (*Server)(nil)
 	_ lifecycle.Failer    = (*Server)(nil)
 )
+
+// quiet — логгер-заглушка для тестов, которые не проверяют записи: иначе
+// access-log пишет в slog.Default и засоряет вывод тестов.
+var quiet = WithLogger(slog.New(slog.DiscardHandler))
 
 // testConfig — конфиг на свободном порту петли.
 func testConfig() Config {
@@ -69,7 +74,7 @@ func TestServeAndStop(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			s, err := New(testConfig())
+			s, err := New(testConfig(), quiet)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +117,7 @@ func TestStartBusyPort(t *testing.T) {
 	}
 	defer ln.Close()
 
-	s, err := New(Config{Addr: ln.Addr().String()})
+	s, err := New(Config{Addr: ln.Addr().String()}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +132,7 @@ func TestStartBusyPort(t *testing.T) {
 func TestStartTwice(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +147,7 @@ func TestStartTwice(t *testing.T) {
 func TestStartAfterStop(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +163,7 @@ func TestStartAfterStop(t *testing.T) {
 func TestHandleAfterStartPanics(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +181,7 @@ func TestHandleAfterStartPanics(t *testing.T) {
 func TestStopWithoutStart(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +196,7 @@ func TestStopWaitsActiveRequest(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var finished atomic.Bool
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +268,7 @@ func TestStopShutdownError(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	handlerCtxErr := make(chan error, 1)
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +327,7 @@ func TestStopCancelsThenCloses(t *testing.T) {
 	forever := make(chan struct{})
 	t.Cleanup(func() { close(forever) })
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +382,7 @@ func TestStopWithoutDeadline(t *testing.T) {
 	forever := make(chan struct{})
 	t.Cleanup(func() { close(forever) })
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +468,7 @@ func TestFailedOnServeError(t *testing.T) {
 		t.Parallel()
 
 		ln := newFakeListener()
-		s, err := New(testConfig())
+		s, err := New(testConfig(), quiet)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -486,7 +491,7 @@ func TestFailedOnServeError(t *testing.T) {
 		t.Parallel()
 
 		ln := newFakeListener()
-		s, err := New(testConfig())
+		s, err := New(testConfig(), quiet)
 		if err != nil {
 			t.Fatal(err)
 		}

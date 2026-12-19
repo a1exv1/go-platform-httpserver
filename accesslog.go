@@ -20,7 +20,7 @@ const accessLogMessage = "http request"
 // request_id и trace_id добавляет logx из ctx. Тела и заголовки не пишутся.
 //
 // status — отправленный HTTP-статус; 200, если обработчик ничего не записал и
-// вернулся; 0, если ответ оборвался паникой до заголовков.
+// вернулся; 0 (уровень Warn), если ответ оборвался паникой до заголовков.
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -85,6 +85,7 @@ func (s *Server) logAccess(r *http.Request, status int, d time.Duration, reqSize
 
 // accessLevel — Outcome.Level, если задан; иначе по Outcome.Status, если
 // задан; иначе по статусу ответа: ≥ 500 — Error, ≥ 400 — Warn, иначе Info.
+// Статус 0 (ответ оборван до заголовков) — Warn.
 func accessLevel(o Outcome, status int) slog.Level {
 	if o.Level != nil {
 		return o.Level.Level()
@@ -93,6 +94,8 @@ func accessLevel(o Outcome, status int) slog.Level {
 		status = o.Status
 	}
 	switch {
+	case status == 0:
+		return slog.LevelWarn
 	case status >= http.StatusInternalServerError:
 		return slog.LevelError
 	case status >= http.StatusBadRequest:

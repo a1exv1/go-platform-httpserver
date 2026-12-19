@@ -31,7 +31,7 @@ func TestRequestID(t *testing.T) {
 			t.Parallel()
 
 			var inCtx string
-			s, err := New(Config{})
+			s, err := New(Config{}, quiet)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -15,7 +15,7 @@ func TestNewInvalidConfig(t *testing.T) {
 	t.Parallel()
 
 	cfg := Config{ReadHeaderTimeout: -1}
-	s, err := New(cfg)
+	s, err := New(cfg, quiet)
 	if err == nil {
 		t.Fatal("New: want error, got nil")
 	}
@@ -30,7 +30,7 @@ func TestNewInvalidConfig(t *testing.T) {
 func TestAddrBeforeStart(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestAddrBeforeStart(t *testing.T) {
 func TestHandlerServesMux(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(Config{})
+	s, err := New(Config{}, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestErrorLogGoesToLogger(t *testing.T) {
 func TestWithLoggerNil(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(Config{}, WithLogger(nil))
+	s, err := New(Config{}, quiet, WithLogger(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestWithLoggerNil(t *testing.T) {
 func TestBaseContextCanceledByStopOnly(t *testing.T) {
 	t.Parallel()
 
-	s, err := New(testConfig())
+	s, err := New(testConfig(), quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
