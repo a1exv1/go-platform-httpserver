@@ -47,8 +47,8 @@ func WithLogger(l *slog.Logger) Option {
 
 // WithMiddleware добавляет middleware (проверка подлинности и др.): они идут в
 // порядке передачи после платформенных звеньев и перед mux. Повторные вызовы
-// дописывают. nil-элемент — паника. У debug-сервера не
-// действует.
+// дописывают. nil-элемент — паника: он уронил бы каждый запрос, поэтому
+// ошибка видна при сборке. У debug-сервера не действует.
 func WithMiddleware(mw ...func(http.Handler) http.Handler) Option {
 	for _, m := range mw {
 		if m == nil {
@@ -85,22 +85,32 @@ func WithCORSHeaders(allowed, exposed []string) Option {
 
 // WithTracerProvider задаёт провайдер трассировки звена telemetry. nil —
 // otel.GetTracerProvider() на момент сборки цепочки (первый Handler или
-// Start): глобальный провайдер, заданный после New, но до Start, тоже
-// подхватывается. У debug-сервера не действует.
+// Start). Глобальный провайдер OTel, пока его не задали, — делегат: он
+// переходит на провайдер первого otel.SetTracerProvider, даже если тот вызван
+// после сборки цепочки. Поэтому порядок otelx.Setup и New не важен; повторная
+// замена глобального провайдера после сборки не подхватывается. У
+// debug-сервера не действует.
 func WithTracerProvider(tp trace.TracerProvider) Option {
 	return func(o *options) { o.tracerProvider = tp }
 }
 
 // WithMeterProvider задаёт провайдер метрик звена telemetry. nil —
-// otel.GetMeterProvider() на момент сборки цепочки. У debug-сервера не
-// действует.
+// otel.GetMeterProvider() на момент сборки цепочки (первый Handler или
+// Start). Как у WithTracerProvider, глобальный провайдер-делегат переходит на
+// провайдер первого otel.SetMeterProvider, даже заданный после сборки. У
+// debug-сервера не действует.
 func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(o *options) { o.meterProvider = mp }
 }
 
 // WithPropagator задаёт пропагатор, которым звено telemetry извлекает
 // контекст из заголовков запроса (Extract). nil — otel.GetTextMapPropagator()
-// на момент сборки цепочки. У debug-сервера не действует.
+// на момент сборки цепочки (первый Handler или Start). Extract глобального
+// пропагатора-делегата переходит на пропагатор первого
+// otel.SetTextMapPropagator и после сборки. Но его Fields() — заголовки в
+// Access-Control-Allow-Headers — читаются один раз при сборке: при CORS
+// глобальный пропагатор задают до первого Handler или Start. У debug-сервера
+// не действует.
 func WithPropagator(p propagation.TextMapPropagator) Option {
 	return func(o *options) { o.propagator = p }
 }

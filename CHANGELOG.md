@@ -3,3 +3,35 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — [SemVer](https://semver.org/lang/ru/).
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-19
+
+Первый выпуск. Требует `github.com/a1exv1/go-platform-core` v0.4.0 и Go 1.26. Решения — [спецификация](docs/superpowers/specs/2026-12-20-httpserver-design.md) и [ADR 0001–0004](docs/adr/).
+
+### Добавлено
+
+- **Публичный сервер** `New(cfg, opts...)`: HTTP/1.1 и h2c на одном порту, таймауты из `Config`, `ErrorLog` `net/http` в slog (Warn).
+- **Debug-сервер** `NewDebug(cfg, health, metrics, opts...)`: `GET /livez`, `/readyz`, `/startupz` из `health.Health`, `GET /metrics` (если передан обработчик), `/debug/pprof/` на собственном mux; цепочка — только recover.
+- **`Server`** — `lifecycle.Component` и `lifecycle.Failer`, одноразовый:
+  - `Handle(pattern, h)` — шаблоны `ServeMux` Go 1.22+, совпадает с `connecthttp.ServeMux`; после `Start` — паника.
+  - `Start(ctx)` — ошибка порта возвращается из `Start`; повторный — `ErrAlreadyStarted`.
+  - `Stop(ctx)` — возвращается не позже дедлайна: закрывает `Stopping`, `Shutdown`, отмена ctx запросов за `min(1s, остаток/2)` до дедлайна, затем `Close`.
+  - `Drain()` — для `lifecycle.OnShutdown`: HTTP/1 `Connection: close`, HTTP/2 GOAWAY `NO_ERROR` с доработкой начатых потоков; слушатель остаётся открытым.
+  - `Failed()`, `Addr()`, `Handler()`.
+- **`Config`** и **`CORSConfig`** с тегами `env` без префикса (`ADDR`, `READ_HEADER_TIMEOUT`, `READ_TIMEOUT`, `WRITE_TIMEOUT`, `IDLE_TIMEOUT`, `MAX_HEADER_BYTES`, `IGNORE_REMOTE_CONTEXT`, `CORS_*`). Умолчания в коде: `:8080`/`:8081`, 5s/30s/60s/120s, 1 MiB; отрицательная длительность — выключено. `Config.Validate` называет поле Go и возвращает все нарушения разом.
+- **Опции:** `WithLogger`, `WithTracerProvider`, `WithMeterProvider`, `WithPropagator`, `WithMiddleware` (nil-элемент — паника), `WithCORSHeaders`.
+- **Цепочка публичного сервера** (порядок покрыт тестом): состояние запроса и маршрут из шаблона; телеметрия на OTel API (`Extract` пропагатора, спан SERVER, `http.server.request.duration` с бакетами до 120 s, `http.server.active_requests`, `X-Trace-Id`); request-id (`X-Request-Id`); access-log; recover; CORS; `WithMiddleware`; mux.
+- **`IgnoreRemoteContext`** — сервис на границе сети: без `Extract`, новый корневой спан со ссылкой на присланный, новый request-id и `client_request_id` в access-log.
+- **API для адаптеров RPC:** `LongLived`, `Stopping`, `SetOutcome` и `Outcome` (`Status`, `Code`, `Err`, `Level`), `RequestID`.
+- Примеры `Example`, `ExampleNewDebug`, `ExampleLongLived`, `ExampleSetOutcome`, `Example_service`.
+- Модуль `examples/`: сервис на `core` с Connect, gRPC и gRPC-Web через `connecthttp.Mount` без адаптера, REST через vanguard, отдачей файла и debug-сервером; тест полного цикла с drain — условие выпуска.
+- `internal/archtest`: в графе пакетов нет Connect, protobuf, gRPC, OTel SDK, `contrib`, Prometheus, `otelx`; в графе модулей — нет Connect, protobuf, gRPC.
+- ADR 0001 (проверенный стек), 0002 (уточнения при реализации), 0003 (pprof и `DefaultServeMux`), 0004 (CI модуля `examples/`).
+- Инфраструктура: общий CI [go-platform-ci](https://github.com/a1exv1/go-platform-ci) `v0.5.0` (workflows `ci` с двумя модулями и `release`, удалённый Taskfile, `.golangci.local.yml`, пресет Renovate `library`), `LICENSE` (MIT).
+
+### Что сделать руками
+
+Ничего: первый выпуск. Сервису на `httpserver` — `terminationGracePeriodSeconds` 40s при умолчаниях `lifecycle`, пробы и PodMonitor на debug-порт 8081, debug-порт не публиковать наружу, не обслуживать `http.DefaultServeMux` (README, «Безопасность»).
+
+[Unreleased]: https://github.com/a1exv1/go-platform-httpserver/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/a1exv1/go-platform-httpserver/releases/tag/v0.1.0

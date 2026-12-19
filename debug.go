@@ -16,8 +16,10 @@ import (
 //     и отвечает 404;
 //   - /debug/pprof/ (профили по имени через pprof.Index), /debug/pprof/cmdline,
 //     /debug/pprof/symbol, а также /debug/pprof/profile и /debug/pprof/trace:
-//     последние два обёрнуты в LongLived, потому что идут seconds секунд и
-//     не должны упираться в WriteTimeout.
+//     они идут seconds секунд. Сами pprof.Profile и pprof.Trace продлевают
+//     дедлайн записи на это время; LongLived на них — страховка, чтобы
+//     WriteTimeout не оборвал ответ, если это поведение net/http/pprof
+//     изменится.
 //
 // Цепочка middleware — только recover: без состояния запроса, трассировки,
 // request-id, access-log и CORS, пробы не засоряют телеметрию. Из опций
