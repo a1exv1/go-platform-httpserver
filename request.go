@@ -31,7 +31,21 @@ type requestState struct {
 	route           string
 	stopping        <-chan struct{}
 	requestID       string
-	clientRequestID string //nolint:unused // пишет звено telemetry (IgnoreRemoteContext)
+	clientRequestID string // пишет звено telemetry (IgnoreRemoteContext)
+}
+
+// snapshot возвращает итог, маршрут и присланный клиентом request-id.
+func (st *requestState) snapshot() (o Outcome, route, clientRequestID string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.outcome, st.route, st.clientRequestID
+}
+
+// updateOutcome меняет итог под блокировкой.
+func (st *requestState) updateOutcome(f func(*Outcome)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	f(&st.outcome)
 }
 
 type requestStateKey struct{}

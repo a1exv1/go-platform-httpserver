@@ -1,0 +1,321 @@
+package httpserver
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/a1exv1/go-platform-core/buildinfo"
+	"github.com/a1exv1/go-platform-core/logx"
+)
+
+const accessLogMsg = "http request"
+
+// logBuffer — потокобезопасный буфер для логов сервера.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// records разбирает JSON-записи лога.
+func (b *logBuffer) records(t *testing.T) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for line := range strings.Lines(b.String()) {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("bad log line %q: %v", line, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// find возвращает записи с сообщением msg.
+func (b *logBuffer) find(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, r := range b.records(t) {
+		if r["msg"] == msg {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// accessRecord возвращает единственную запись access-log.
+func (b *logBuffer) accessRecord(t *testing.T) map[string]any {
+	t.Helper()
+	recs := b.find(t, accessLogMsg)
+	if len(recs) != 1 {
+		t.Fatalf("access-log records = %d, want 1; log:\n%s", len(recs), b.String())
+	}
+	return recs[0]
+}
+
+// newTestLogger — логгер logx (JSON, уровень Debug) в буфер: как у сервиса,
+// с request_id из ctx.
+func newTestLogger() (*slog.Logger, *logBuffer) {
+	buf := &logBuffer{}
+	l := logx.New(logx.Config{Level: slog.LevelDebug}, buildinfo.Info{Name: "test"}, logx.WithWriter(buf))
+	return l, buf
+}
+
+func TestAccessLog(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		method    string
+		target    string
+		body      string
+		handler   http.HandlerFunc
+		wantLevel string
+		wantCode  string
+		wantErr   string
+		want      map[string]any // дополнительные поля
+	}{
+		{
+			name: "200 info", method: http.MethodGet, target: "/x?token=s",
+			handler:   func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hello") },
+			wantLevel: "INFO",
+			want:      map[string]any{"status": 200.0, "response_size": 5.0, "path": "/x", "route": "/x"},
+		},
+		{
+			name: "no write is 200", method: http.MethodGet, target: "/x",
+			handler:   func(http.ResponseWriter, *http.Request) {},
+			wantLevel: "INFO",
+			want:      map[string]any{"status": 200.0, "response_size": 0.0},
+		},
+		{
+			name: "404 warn", method: http.MethodGet, target: "/x",
+			handler:   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+			wantLevel: "WARN",
+			want:      map[string]any{"status": 404.0},
+		},
+		{
+			name: "unknown route", method: http.MethodGet, target: "/nope",
+			wantLevel: "WARN",
+			want:      map[string]any{"status": 404.0, "route": "", "path": "/nope"},
+		},
+		{
+			name: "503 error", method: http.MethodGet, target: "/x",
+			handler:   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },
+			wantLevel: "ERROR",
+			want:      map[string]any{"status": 503.0},
+		},
+		{
+			name: "outcome status over 200", method: http.MethodGet, target: "/x",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				SetOutcome(r.Context(), Outcome{Status: 503, Code: "unavailable", Err: errors.New("db down")})
+				_, _ = io.WriteString(w, "grpc")
+			},
+			wantLevel: "ERROR", wantCode: "unavailable", wantErr: "db down",
+			want: map[string]any{"status": 200.0},
+		},
+		{
+			name: "outcome level wins", method: http.MethodGet, target: "/x",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				SetOutcome(r.Context(), Outcome{Status: 501, Code: "unimplemented", Level: slog.LevelWarn})
+				w.WriteHeader(http.StatusOK)
+			},
+			wantLevel: "WARN", wantCode: "unimplemented",
+		},
+		{
+			name: "request size counts body read", method: http.MethodPost, target: "/x", body: "hello world",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			},
+			wantLevel: "INFO",
+			want:      map[string]any{"status": 204.0, "request_size": 11.0, "method": "POST"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			logger, buf := newTestLogger()
+			s, err := New(Config{}, WithLogger(logger))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.handler != nil {
+				s.Handle("/x", tt.handler)
+			}
+			req := httptest.NewRequest(tt.method, tt.target, strings.NewReader(tt.body))
+			req.Header.Set("User-Agent", "test-agent")
+			req.Header.Set("Authorization", "Bearer secret-header")
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, req)
+
+			r := buf.accessRecord(t)
+			if r["level"] != tt.wantLevel {
+				t.Errorf("level = %v, want %s", r["level"], tt.wantLevel)
+			}
+			for _, k := range []string{
+				"method", "path", "route", "status", "duration", "request_size",
+				"response_size", "remote_addr", "user_agent", "request_id",
+			} {
+				if _, ok := r[k]; !ok {
+					t.Errorf("field %q missing in %v", k, r)
+				}
+			}
+			if r["request_id"] != rec.Header().Get("X-Request-Id") {
+				t.Errorf("request_id = %v, want %q", r["request_id"], rec.Header().Get("X-Request-Id"))
+			}
+			if r["user_agent"] != "test-agent" || r["remote_addr"] != req.RemoteAddr {
+				t.Errorf("user_agent/remote_addr = %v/%v", r["user_agent"], r["remote_addr"])
+			}
+			if tt.wantCode == "" {
+				if _, ok := r["code"]; ok {
+					t.Errorf("code = %v, want absent", r["code"])
+				}
+			} else if r["code"] != tt.wantCode {
+				t.Errorf("code = %v, want %s", r["code"], tt.wantCode)
+			}
+			if tt.wantErr == "" {
+				if _, ok := r["err"]; ok {
+					t.Errorf("err = %v, want absent", r["err"])
+				}
+			} else if r["err"] != tt.wantErr {
+				t.Errorf("err = %v, want %s", r["err"], tt.wantErr)
+			}
+			if _, ok := r["client_request_id"]; ok {
+				t.Error("client_request_id must be absent when not set")
+			}
+			for k, v := range tt.want {
+				if r[k] != v {
+					t.Errorf("%s = %#v, want %#v", k, r[k], v)
+				}
+			}
+			line := buf.String()
+			for _, leak := range []string{"token", "secret-header", "hello", "Authorization"} {
+				if strings.Contains(line, leak) {
+					t.Errorf("log contains %q:\n%s", leak, line)
+				}
+			}
+		})
+	}
+}
+
+func TestAccessLogClientRequestID(t *testing.T) {
+	t.Parallel()
+
+	logger, buf := newTestLogger()
+	s, err := New(Config{}, WithLogger(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/x", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// Звено telemetry (IgnoreRemoteContext) ставит поле в Task 8.
+		st := stateFrom(r.Context())
+		st.mu.Lock()
+		st.clientRequestID = "client-1"
+		st.mu.Unlock()
+	}))
+	s.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+	if got := buf.accessRecord(t)["client_request_id"]; got != "client-1" {
+		t.Errorf("client_request_id = %v, want client-1", got)
+	}
+}
+
+// TestHandlerLogHasRequestID — запись обработчика через логгер с r.Context()
+// получает request_id (logx.With в звене request-id работает насквозь).
+func TestHandlerLogHasRequestID(t *testing.T) {
+	t.Parallel()
+
+	logger, buf := newTestLogger()
+	s, err := New(Config{}, WithLogger(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/x", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		logger.InfoContext(r.Context(), "handler event")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("X-Request-Id", "rid-42")
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	recs := buf.find(t, "handler event")
+	if len(recs) != 1 {
+		t.Fatalf("handler records = %d, want 1; log:\n%s", len(recs), buf.String())
+	}
+	if recs[0]["request_id"] != "rid-42" {
+		t.Errorf("request_id = %v, want rid-42", recs[0]["request_id"])
+	}
+}
+
+// TestOutcomeErrNotInResponse — Outcome.Err и значение паники не попадают
+// клиенту ни в тело, ни в заголовки.
+func TestOutcomeErrNotInResponse(t *testing.T) {
+	t.Parallel()
+
+	const secret = "secret-db-password"
+	tests := []struct {
+		name       string
+		handler    http.HandlerFunc
+		wantStatus int
+	}{
+		{
+			name: "outcome 503",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				SetOutcome(r.Context(), Outcome{Status: 503, Code: "unavailable", Err: errors.New(secret)})
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "panic",
+			handler: func(_ http.ResponseWriter, r *http.Request) {
+				SetOutcome(r.Context(), Outcome{Err: errors.New(secret)})
+				panic(secret)
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			logger, buf := newTestLogger()
+			s, err := New(Config{}, WithLogger(logger))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Handle("/x", tt.handler)
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+
+			if rec.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if strings.Contains(rec.Body.String(), secret) || strings.Contains(fmt.Sprint(rec.Header()), secret) {
+				t.Errorf("secret leaked: body=%q header=%v", rec.Body.String(), rec.Header())
+			}
+			if !strings.Contains(fmt.Sprint(buf.accessRecord(t)["err"]), secret) {
+				t.Errorf("access-log err must carry the cause; log:\n%s", buf.String())
+			}
+		})
+	}
+}

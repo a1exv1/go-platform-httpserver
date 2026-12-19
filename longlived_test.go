@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -43,7 +44,8 @@ func TestLongLivedSurvivesWriteTimeout(t *testing.T) {
 
 			cfg := testConfig()
 			cfg.WriteTimeout = 200 * time.Millisecond
-			s, err := New(cfg)
+			logger, buf := newTestLogger()
+			s, err := New(cfg, WithLogger(logger))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,12 +79,35 @@ func TestLongLivedSurvivesWriteTimeout(t *testing.T) {
 				if err != nil || string(rest) != "second" {
 					t.Fatalf("rest = %q, err=%v; want %q", rest, err, "second")
 				}
+				// Запрос прошёл через всю цепочку: обёртки access-log и
+				// recover не мешают ResponseController снять дедлайны.
+				a := buf.accessRecord(t)
+				if a["status"] != 200.0 || a["response_size"] != float64(len("firstsecond")) {
+					t.Fatalf("access-log status=%v response_size=%v; want 200 %d", a["status"], a["response_size"], len("firstsecond"))
+				}
 				return
 			}
 			if err == nil {
 				t.Fatalf("body read succeeded (%q); want an error from the expired WriteTimeout", rest)
 			}
 		})
+	}
+}
+
+// TestLongLivedWithoutDeadlineSupport — ResponseWriter без дедлайнов
+// (httptest.ResponseRecorder) не мешает обработчику выполниться.
+func TestLongLivedWithoutDeadlineSupport(t *testing.T) {
+	t.Parallel()
+
+	called := false
+	h := LongLived(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		_, _ = io.WriteString(w, "ok")
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !called || rec.Body.String() != "ok" {
+		t.Fatalf("called=%v body=%q; want handler to run", called, rec.Body.String())
 	}
 }
 

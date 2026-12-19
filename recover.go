@@ -1,0 +1,80 @@
+package httpserver
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+
+	"github.com/a1exv1/go-platform-httpserver/internal/respwriter"
+)
+
+// panicMessage — сообщение записи со стеком паники.
+const panicMessage = "http handler panic"
+
+// recoverer — звено recover. Паника до отправки заголовков: ответ 500 без
+// тела, стек — отдельной записью Error, Outcome{Status: 500, Err}. Паника
+// после заголовков: стек в лог, Outcome{Err, Level: Error}, затем
+// panic(http.ErrAbortHandler) — net/http рвёт соединение (HTTP/1) или поток
+// (HTTP/2), и клиент не примет обрезанный ответ за успешный.
+// http.ErrAbortHandler от обработчика пробрасывается без стека; в Outcome.Err
+// он попадает, только если причина ещё не задана.
+//
+// Обёртку ResponseWriter создаёт access-log; без него (debug-сервер) recover
+// оборачивает сам.
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw, ok := w.(*respwriter.Writer)
+		if !ok {
+			rw = respwriter.Wrap(w)
+		}
+		defer func() {
+			v := recover()
+			if v == nil {
+				return
+			}
+			s.handlePanic(rw, r, v)
+		}()
+		next.ServeHTTP(rw, r)
+	})
+}
+
+func (s *Server) handlePanic(rw *respwriter.Writer, r *http.Request, v any) {
+	ctx := r.Context()
+	st := stateFrom(ctx)
+	if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		if st != nil {
+			st.updateOutcome(func(o *Outcome) {
+				if o.Err == nil {
+					o.Err = err
+				}
+			})
+		}
+		panic(v)
+	}
+
+	s.opts.logger.LogAttrs(ctx, slog.LevelError, panicMessage,
+		slog.String("panic", fmt.Sprint(v)),
+		slog.String("stack", string(debug.Stack())),
+	)
+	cause := fmt.Errorf("panic: %v", v)
+
+	if rw.WroteHeader() {
+		if st != nil {
+			st.updateOutcome(func(o *Outcome) { *o = Outcome{Err: cause, Level: slog.LevelError} })
+		}
+		panic(http.ErrAbortHandler)
+	}
+
+	if st != nil {
+		st.updateOutcome(func(o *Outcome) { *o = Outcome{Status: http.StatusInternalServerError, Err: cause} })
+	}
+	// Заголовки тела, выставленные обработчиком до паники, к пустому ответу 500
+	// не относятся.
+	h := rw.Header()
+	h.Del("Content-Type")
+	h.Del("Content-Length")
+	h.Del("Content-Encoding")
+	rw.WriteHeader(http.StatusInternalServerError)
+}

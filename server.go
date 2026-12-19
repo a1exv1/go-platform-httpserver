@@ -91,10 +91,10 @@ func (s *Server) Handle(pattern string, h http.Handler) {
 }
 
 // buildChain собирает цепочку в порядке спецификации, снаружи внутрь: state,
-// request-id, затем WithMiddleware, последним mux. Звенья следующих задач
-// (telemetry, access-log, recover, cors) встают на свои места явно.
+// request-id, access-log, recover, затем WithMiddleware, последним mux. Звенья
+// следующих задач (telemetry, cors) встают на свои места явно.
 func (s *Server) buildChain() http.Handler {
-	links := []func(http.Handler) http.Handler{s.state, s.requestID}
+	links := []func(http.Handler) http.Handler{s.state, s.requestID, s.accessLog, s.recoverer}
 	links = append(links, s.opts.middleware...)
 	var h http.Handler = s.mux
 	for i := len(links) - 1; i >= 0; i-- {

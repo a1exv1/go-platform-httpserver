@@ -17,8 +17,9 @@ func defaultOptions() options {
 	return options{logger: slog.Default()}
 }
 
-// WithLogger задаёт логгер сервера: в него пишет ErrorLog net/http (уровень
-// Warn). nil — slog.Default(). Применяется и к debug-серверу.
+// WithLogger задаёт логгер сервера: в него пишут access-log, стеки паник
+// обработчиков (Error) и ErrorLog net/http (уровень Warn). nil — slog.Default().
+// Применяется и к debug-серверу.
 func WithLogger(l *slog.Logger) Option {
 	return func(o *options) {
 		if l == nil {

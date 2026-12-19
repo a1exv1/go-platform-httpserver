@@ -1,0 +1,115 @@
+package httpserver
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/a1exv1/go-platform-httpserver/internal/respwriter"
+)
+
+// accessLogMessage — сообщение записи access-log.
+const accessLogMessage = "http request"
+
+// accessLog — звено access-log: одна запись на запрос после ответа, в том
+// числе когда обработчик паникует (запись делает defer). Поля: method, path
+// (без query), route, status, duration, request_size (байт тела, прочитанных
+// обработчиком), response_size, remote_addr, user_agent; code и err —
+// только если заданы в Outcome; client_request_id — только если задан.
+// request_id и trace_id добавляет logx из ctx. Тела и заголовки не пишутся.
+//
+// status — отправленный HTTP-статус; 200, если обработчик ничего не записал и
+// вернулся; 0, если ответ оборвался паникой до заголовков.
+func (s *Server) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rw := respwriter.Wrap(w)
+		var body *countingBody
+		if r.Body != nil && r.Body != http.NoBody {
+			body = &countingBody{ReadCloser: r.Body}
+			r = r.WithContext(r.Context()) // копия: исходный запрос не меняется
+			r.Body = body
+		}
+		completed := false
+		defer func() {
+			status := rw.Status()
+			if status == 0 && completed {
+				status = http.StatusOK // net/http отправит 200 после возврата
+			}
+			var reqSize int64
+			if body != nil {
+				reqSize = body.n
+			}
+			s.logAccess(r, status, time.Since(start), reqSize, rw.Written())
+		}()
+		next.ServeHTTP(rw, r)
+		completed = true
+	})
+}
+
+func (s *Server) logAccess(r *http.Request, status int, d time.Duration, reqSize, respSize int64) {
+	ctx := r.Context()
+	var (
+		o                      Outcome
+		route, clientRequestID string
+	)
+	if st := stateFrom(ctx); st != nil {
+		o, route, clientRequestID = st.snapshot()
+	}
+	attrs := make([]slog.Attr, 0, 13)
+	attrs = append(attrs,
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
+		slog.String("route", route),
+		slog.Int("status", status),
+	)
+	if o.Code != "" {
+		attrs = append(attrs, slog.String("code", o.Code))
+	}
+	attrs = append(attrs,
+		slog.Duration("duration", d),
+		slog.Int64("request_size", reqSize),
+		slog.Int64("response_size", respSize),
+		slog.String("remote_addr", r.RemoteAddr),
+		slog.String("user_agent", r.UserAgent()),
+	)
+	if o.Err != nil {
+		attrs = append(attrs, slog.String("err", o.Err.Error()))
+	}
+	if clientRequestID != "" {
+		attrs = append(attrs, slog.String("client_request_id", clientRequestID))
+	}
+	s.opts.logger.LogAttrs(ctx, accessLevel(o, status), accessLogMessage, attrs...)
+}
+
+// accessLevel — Outcome.Level, если задан; иначе по Outcome.Status, если
+// задан; иначе по статусу ответа: ≥ 500 — Error, ≥ 400 — Warn, иначе Info.
+func accessLevel(o Outcome, status int) slog.Level {
+	if o.Level != nil {
+		return o.Level.Level()
+	}
+	if o.Status != 0 {
+		status = o.Status
+	}
+	switch {
+	case status >= http.StatusInternalServerError:
+		return slog.LevelError
+	case status >= http.StatusBadRequest:
+		return slog.LevelWarn
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// countingBody считает байты тела запроса, прочитанные обработчиком.
+type countingBody struct {
+	io.ReadCloser
+	n int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	return n, err //nolint:wrapcheck // io.EOF и ошибки тела отдаются как есть
+}
