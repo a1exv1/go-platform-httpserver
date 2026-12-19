@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a1exv1/go-platform-core/buildinfo"
 	"github.com/a1exv1/go-platform-core/logx"
@@ -379,5 +380,63 @@ func TestAccessLogReadFrom(t *testing.T) {
 	buf.waitFor(t, accessLogMsg)
 	if a := buf.accessRecord(t); a["response_size"] != float64(len(content)) || a["status"] != 200.0 {
 		t.Errorf("response_size=%v status=%v; want %d 200", a["response_size"], a["status"], len(content))
+	}
+}
+
+func TestTruncateField(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "short", in: "/v1/items", want: "/v1/items"},
+		{name: "exactly limit", in: strings.Repeat("a", maxFieldBytes), want: strings.Repeat("a", maxFieldBytes)},
+		{name: "ascii over limit", in: strings.Repeat("a", maxFieldBytes+1), want: strings.Repeat("a", maxFieldBytes-len(truncMark)) + truncMark},
+		{
+			// 2-байтовые руны: граница maxFieldBytes−3 = 509 попадает в середину
+			// руны, обрезка отступает на начало руны.
+			name: "multibyte boundary",
+			in:   strings.Repeat("я", maxFieldBytes),
+			want: strings.Repeat("я", (maxFieldBytes-len(truncMark))/2) + truncMark,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := truncateField(tt.in)
+			if got != tt.want {
+				t.Errorf("truncateField = %q (%d bytes), want %q (%d bytes)", got, len(got), tt.want, len(tt.want))
+			}
+			if len(got) > maxFieldBytes || !utf8.ValidString(got) {
+				t.Errorf("len = %d, valid UTF-8 = %v; want ≤ %d and valid", len(got), utf8.ValidString(got), maxFieldBytes)
+			}
+		})
+	}
+}
+
+// TestAccessLogTruncatesLongFields: path и user_agent длиннее 512 байт
+// обрезаются с пометкой: клиент не раздувает запись лога.
+func TestAccessLogTruncatesLongFields(t *testing.T) {
+	t.Parallel()
+
+	logger, buf := newTestLogger()
+	s, err := New(Config{}, WithLogger(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("p", 2000), nil)
+	req.Header.Set("User-Agent", strings.Repeat("u", 2000))
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	r := buf.accessRecord(t)
+	for _, k := range []string{"path", "user_agent"} {
+		v, _ := r[k].(string)
+		if len(v) > maxFieldBytes || !strings.HasSuffix(v, truncMark) {
+			t.Errorf("%s: %d bytes, suffix %q; want ≤ %d bytes ending with %q", k, len(v), v[max(0, len(v)-8):], maxFieldBytes, truncMark)
+		}
 	}
 }

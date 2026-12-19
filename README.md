@@ -114,7 +114,7 @@ Debug-сервер читает тот же тип `Config`, но `IgnoreRemoteC
 1. **state** — маршрут из шаблона mux (имя спана, `http.route` и `route` в access-log известны даже при отказе проверки подлинности), `Stopping`, `Connection: close` после `Drain`.
 2. **telemetry** — `Extract` пропагатора, спан SERVER `"{METHOD} {route}"`, метрики `http.server.request.duration` (бакеты 0.005…10 s плюс 30, 60, 120 s) и `http.server.active_requests`, заголовок `X-Trace-Id`.
 3. **request-id** — входящий `X-Request-Id` (печатный ASCII, до 128 байт) или новый (16 байт hex), в ответ `X-Request-Id`, в логи — `request_id` через `logx`.
-4. **access-log** — одна запись на запрос: `method`, `path` (без query), `route`, `status`, `code`, `duration`, `request_size`, `response_size`, `remote_addr`, `user_agent`, `err`. Тела и заголовки не пишутся. Уровень — `Outcome.Level`, иначе по статусу: ≥ 500 — Error, ≥ 400 — Warn.
+4. **access-log** — одна запись на запрос: `method`, `path` (без query), `route`, `status`, `code`, `duration`, `request_size`, `response_size`, `remote_addr`, `user_agent`, `err`. Тела и заголовки не пишутся; `path` и `user_agent` длиннее 512 байт обрезаются по границе символа с пометкой `…`. Уровень — `Outcome.Level`, иначе по статусу: ≥ 500 — Error, ≥ 400 — Warn.
 5. **recover** — паника до заголовков: 500 без тела и без заголовков обработчика (`Set-Cookie`, `Location`, `Cache-Control` и др.; остаются `X-Request-Id`, `X-Trace-Id`, `Access-Control-*`, `Vary`, `Connection`); после заголовков — обрыв соединения или потока, чтобы клиент не принял обрезанный ответ за успешный. Стек — в лог.
 6. **cors** — если задан `CORS_ALLOWED_ORIGINS`; preflight отвечается здесь, до проверки подлинности.
 7. **`WithMiddleware`**.

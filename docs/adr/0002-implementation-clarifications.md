@@ -38,15 +38,14 @@
 
 12. **Правило `IdleTimeout` в спецификации было перевёрнуто** («таймаут балансировщика больше `IdleTimeout`, иначе уменьшить `IDLE_TIMEOUT`»). Верно обратное: `IdleTimeout` сервера больше таймаута простоя балансировщика в сторону пода, чтобы простаивающее соединение первым закрывал балансировщик; иначе он может отправить запрос в закрытое сервером соединение и ответить 502. Раздел «Требования к сервису и чарту» спецификации и README исправлены.
 
-### Сервер и остановка
+### Финальное ревью
 
 13. **Отрицательный `IdleTimeout` передаётся в `http.Server` как есть**, а не как 0. Для `net/http` нулевой `IdleTimeout` — не «выключено», а «взять `ReadTimeout`» (30s), и так же для HTTP/2; отрицательный — «без таймаута простоя» в обоих протоколах. Остальные отрицательные таймауты становятся 0: у `ReadTimeout` и `WriteTimeout` ноль и есть «без таймаута».
-
 14. **`Drain` не вызывает `SetKeepAlivesEnabled(false)`**, только ставит флаг, по которому звено state добавляет `Connection: close` в ответы. `SetKeepAlivesEnabled(false)` сразу закрывает простаивающие HTTP/1 соединения, а в паузе drain балансировщик ещё шлёт по ним запросы: запрос в пути получает сброс, прокси без повтора отвечает на POST 502. Теперь такой запрос получает ответ с `Connection: close`, после которого сервер закрывает соединение; оставшиеся простаивающие соединения закрывает `Shutdown` в `Stop`. HTTP/2 не меняется: GOAWAY шлётся по `Connection: close`. Спецификация («Подходы → Drain», «Жизненный цикл») и ADR 0001 исправлены.
-
 15. **Пустой 500 после паники до заголовков сбрасывает заголовки обработчика.** Спецификация говорила только «500 без тела», и удалялись лишь заголовки тела. Но `Set-Cookie`, `Location`, `Cache-Control`, `ETag`, выставленные до паники, к ответу об ошибке не относятся: cookie выдал бы сессию, кеш закрепил бы ошибку. Остаются только платформенные: `X-Request-Id`, `X-Trace-Id`, `Access-Control-*`, `Vary`, `Connection`.
+16. **`path` и `user_agent` обрезаются до 512 байт** (по границе руны, с пометкой `…`; результат не длиннее 512 байт). Оба поля задаёт клиент: без предела один запрос с путём или `User-Agent` в десятки килобайт раздувает запись лога и хранилище. Спецификация предела не задавала.
 
 ## Последствия
 
 - Спецификация и README описывают поведение с учётом этих решений.
-- Пункты 1–10 закреплены тестами корня, например: `TestAccessLog` (пункт 1), `TestRecoverAfterHeadersOutcome` и `TestRecoverAbortBeforeHeaders` (2, 3), `TestErrorTypeAborted` (3), `TestSpanNameAndRoute` (4), `TestErrorType` (6), `TestWithMiddlewareNilPanics` (7), `TestRouteEmptyForConnect` (8), `TestCORSPreflightForeignOrigin` (9), `TestCORSWildcardAndCredentials` (10). Пункт 11 — `TestFullCycle` в `examples/service`. Пункт 13 — `TestHTTPServerSettings` и `TestIdleTimeoutNegativeKeepsConnection`. Пункт 14 — `TestDrainIdleHTTP1Reused` и `TestDrainIdleH2CReused`. Пункт 15 — `TestRecoverDropsHandlerHeaders`.
+- Пункты 1–10 закреплены тестами корня, например: `TestAccessLog` (пункт 1), `TestRecoverAfterHeadersOutcome` и `TestRecoverAbortBeforeHeaders` (2, 3), `TestErrorTypeAborted` (3), `TestSpanNameAndRoute` (4), `TestErrorType` (6), `TestWithMiddlewareNilPanics` (7), `TestRouteEmptyForConnect` (8), `TestCORSPreflightForeignOrigin` (9), `TestCORSWildcardAndCredentials` (10). Пункт 11 — `TestFullCycle` в `examples/service`. Пункт 13 — `TestHTTPServerSettings` и `TestIdleTimeoutNegativeKeepsConnection`. Пункт 14 — `TestDrainIdleHTTP1Reused` и `TestDrainIdleH2CReused`. Пункт 15 — `TestRecoverDropsHandlerHeaders`. Пункт 16 — `TestTruncateField` и `TestAccessLogTruncatesLongFields`.

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+	"unicode/utf8"
 )
 
 // accessLogMessage — сообщение записи access-log.
@@ -16,6 +17,8 @@ const accessLogMessage = "http request"
 // обработчиком), response_size, remote_addr, user_agent; code и err —
 // только если заданы в Outcome; client_request_id — только если задан.
 // request_id и trace_id добавляет logx из ctx. Тела и заголовки не пишутся.
+// path и user_agent приходят от клиента: длиннее maxFieldBytes (512 байт) они
+// обрезаются по границе руны с пометкой "…" в конце.
 //
 // status — отправленный HTTP-статус; 200, если обработчик ничего не записал и
 // вернулся; 0 (уровень Warn), если ответ оборвался паникой до заголовков.
@@ -58,7 +61,7 @@ func (s *Server) logAccess(r *http.Request, status int, d time.Duration, reqSize
 	attrs := make([]slog.Attr, 0, 13)
 	attrs = append(attrs,
 		slog.String("method", r.Method),
-		slog.String("path", r.URL.Path),
+		slog.String("path", truncateField(r.URL.Path)),
 		slog.String("route", route),
 		slog.Int("status", status),
 	)
@@ -70,7 +73,7 @@ func (s *Server) logAccess(r *http.Request, status int, d time.Duration, reqSize
 		slog.Int64("request_size", reqSize),
 		slog.Int64("response_size", respSize),
 		slog.String("remote_addr", r.RemoteAddr),
-		slog.String("user_agent", r.UserAgent()),
+		slog.String("user_agent", truncateField(r.UserAgent())),
 	)
 	if o.Err != nil {
 		attrs = append(attrs, slog.String("err", o.Err.Error()))
@@ -113,4 +116,25 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.n += int64(n)
 	return n, err //nolint:wrapcheck // io.EOF и ошибки тела отдаются как есть
+}
+
+const (
+	// maxFieldBytes — предел длины path и user_agent в записи access-log.
+	maxFieldBytes = 512
+	// truncMark — пометка обрезанного значения.
+	truncMark = "…"
+)
+
+// truncateField обрезает значение длиннее maxFieldBytes байт: оставляет
+// начало не длиннее maxFieldBytes−len(truncMark), не разрезая руну UTF-8, и
+// дописывает truncMark. Результат не длиннее maxFieldBytes.
+func truncateField(s string) string {
+	if len(s) <= maxFieldBytes {
+		return s
+	}
+	n := maxFieldBytes - len(truncMark)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + truncMark
 }
