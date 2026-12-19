@@ -23,8 +23,6 @@ type Server struct {
 	opts options
 	mux  *http.ServeMux
 
-	// chain — звенья цепочки снаружи внутрь; последним идёт mux.
-	chain       []func(http.Handler) http.Handler
 	handlerOnce sync.Once
 	handlerVal  http.Handler
 
@@ -77,21 +75,7 @@ func newServer(cfg Config, o options) *Server {
 		serveDone:  make(chan struct{}),
 		failed:     make(chan error, 1),
 	}
-	s.chain = []func(http.Handler) http.Handler{s.state}
 	return s
-}
-
-// state — внешнее звено цепочки. После Drain ставит в ответ Connection: close:
-// HTTP/1 закрывает соединение после ответа, HTTP/2 шлёт GOAWAY. Кладёт в
-// контекст запроса канал s.stopping для Stopping.
-func (s *Server) state(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.draining.Load() {
-			w.Header().Set("Connection", "close")
-		}
-		ctx := context.WithValue(r.Context(), stoppingKey{}, (<-chan struct{})(s.stopping))
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
 }
 
 // Handle регистрирует обработчик на внутреннем http.ServeMux (шаблоны
@@ -106,15 +90,24 @@ func (s *Server) Handle(pattern string, h http.Handler) {
 	s.mux.Handle(pattern, h)
 }
 
+// buildChain собирает цепочку в порядке спецификации, снаружи внутрь: state,
+// request-id, затем WithMiddleware, последним mux. Звенья следующих задач
+// (telemetry, access-log, recover, cors) встают на свои места явно.
+func (s *Server) buildChain() http.Handler {
+	links := []func(http.Handler) http.Handler{s.state, s.requestID}
+	links = append(links, s.opts.middleware...)
+	var h http.Handler = s.mux
+	for i := len(links) - 1; i >= 0; i-- {
+		h = links[i](h)
+	}
+	return h
+}
+
 // Handler возвращает всю цепочку обработки вместе с mux: для httptest.
 // Цепочка собирается один раз, при первом вызове Handler или Start.
 func (s *Server) Handler() http.Handler {
 	s.handlerOnce.Do(func() {
-		var h http.Handler = s.mux
-		for i := len(s.chain) - 1; i >= 0; i-- {
-			h = s.chain[i](h)
-		}
-		s.handlerVal = h
+		s.handlerVal = s.buildChain()
 	})
 	return s.handlerVal
 }

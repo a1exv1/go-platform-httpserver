@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// stoppingKey — ключ контекста запроса для канала Stopping.
-type stoppingKey struct{}
-
 // LongLived снимает с обработчика дедлайны чтения и записи сервера
 // (ReadTimeout, WriteTimeout): отдача больших файлов, стримы RPC. В HTTP/2
 // эти таймауты действуют на поток, поэтому дедлайны снимаются через
@@ -35,6 +32,8 @@ func LongLived(h http.Handler) http.Handler {
 // Без middleware ядра возвращает nil: чтение из такого канала блокируется
 // навсегда. Публичный контракт для адаптеров RPC.
 func Stopping(ctx context.Context) <-chan struct{} {
-	ch, _ := ctx.Value(stoppingKey{}).(<-chan struct{})
-	return ch
+	if st := stateFrom(ctx); st != nil {
+		return st.stopping
+	}
+	return nil
 }
