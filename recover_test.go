@@ -19,12 +19,15 @@ func TestRecoverBeforeHeaders(t *testing.T) {
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
+		// wantErr — подстрока err в access-log после префикса "panic: ".
+		// Текст *runtime.PanicNilError зависит от версии Go: в 1.27 он
+		// начинается с "runtime error: ", в 1.26 — нет.
 		wantErr string
 	}{
 		{
 			name:    "plain panic",
 			handler: func(http.ResponseWriter, *http.Request) { panic("boom") },
-			wantErr: "panic: boom",
+			wantErr: "boom",
 		},
 		{
 			name: "headers set but not sent",
@@ -33,12 +36,12 @@ func TestRecoverBeforeHeaders(t *testing.T) {
 				w.Header().Set("Content-Length", "42")
 				panic("boom")
 			},
-			wantErr: "panic: boom",
+			wantErr: "boom",
 		},
 		{
 			name:    "panic nil",
 			handler: func(http.ResponseWriter, *http.Request) { panic(nil) }, //nolint:govet // проверяем panic(nil)
-			wantErr: "panic: runtime error: panic called with nil argument",
+			wantErr: "panic called with nil argument",
 		},
 	}
 	for _, tt := range tests {
@@ -71,8 +74,12 @@ func TestRecoverBeforeHeaders(t *testing.T) {
 			assertPanicLogged(t, buf, rec.Header().Get("X-Request-Id"))
 
 			a := buf.accessRecord(t)
-			if a["err"] != tt.wantErr || a["status"] != 500.0 || a["level"] != "ERROR" {
-				t.Errorf("access-log err=%v status=%v level=%v; want %q 500 ERROR", a["err"], a["status"], a["level"], tt.wantErr)
+			gotErr, _ := a["err"].(string)
+			if !strings.HasPrefix(gotErr, "panic: ") || !strings.Contains(gotErr, tt.wantErr) {
+				t.Errorf("access-log err = %q, want prefix %q containing %q", gotErr, "panic: ", tt.wantErr)
+			}
+			if a["status"] != 500.0 || a["level"] != "ERROR" {
+				t.Errorf("access-log status=%v level=%v; want 500 ERROR", a["status"], a["level"])
 			}
 		})
 	}
