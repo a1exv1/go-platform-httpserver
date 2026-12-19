@@ -191,7 +191,11 @@ func (s *Server) Addr() net.Addr {
 //     context.DeadlineExceeded.
 //
 // Без дедлайна в ctx шаг 2 длится до отмены ctx, шаги 3–4 идут без ожидания,
-// а ошибка содержит ctx.Err(). Повторный Stop и Stop без Start возвращают nil.
+// а ошибка содержит ctx.Err(). Другая ошибка Shutdown (закрытие слушателя)
+// не ведёт к шагам 3–4: Stop дожидается Serve и возвращает её.
+//
+// Stop без Start возвращает nil. Повторный или одновременный Stop сразу
+// возвращает nil и не ждёт завершения первого.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.started || s.stopped {
@@ -215,14 +219,12 @@ func (s *Server) Stop(ctx context.Context) error {
 		defer cancelHard()
 	}
 
-	if srv.Shutdown(soft) == nil {
-		s.waitServe(ctx)
-		return nil
+	if err := srv.Shutdown(soft); !isContextErr(err) {
+		return s.finishStop(ctx, err)
 	}
 	s.cancelBase()
-	if srv.Shutdown(hard) == nil {
-		s.waitServe(ctx)
-		return nil
+	if err := srv.Shutdown(hard); !isContextErr(err) {
+		return s.finishStop(ctx, err)
 	}
 	_ = srv.Close() // ошибка закрытия слушателя уже не важна: Stop и так неуспешен
 	s.waitServe(ctx)
@@ -232,6 +234,22 @@ func (s *Server) Stop(ctx context.Context) error {
 		cause = context.DeadlineExceeded
 	}
 	return fmt.Errorf("httpserver: stop: forced close: %w", cause)
+}
+
+// isContextErr — Shutdown не успел к сроку ctx. Другие ошибки (закрытие
+// слушателя) означают, что соединения уже закрыты: эскалация не нужна.
+func isContextErr(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+// finishStop завершает Stop после Shutdown, который не упёрся в срок: ждёт
+// выхода Serve (не дольше ctx) и возвращает ошибку Shutdown, если она есть.
+func (s *Server) finishStop(ctx context.Context, err error) error {
+	s.waitServe(ctx)
+	if err != nil {
+		return fmt.Errorf("httpserver: stop: %w", err)
+	}
+	return nil
 }
 
 // waitServe ждёт выхода горутины Serve, но не дольше ctx. После успешного

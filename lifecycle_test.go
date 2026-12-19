@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,6 +190,7 @@ func TestStopWaitsActiveRequest(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var finished atomic.Bool
 	s, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -196,6 +198,7 @@ func TestStopWaitsActiveRequest(t *testing.T) {
 	s.Handle("GET /slow", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release
+		finished.Store(true)
 		_, _ = io.WriteString(w, "done")
 	}))
 	base := startServer(t, s)
@@ -231,11 +234,81 @@ func TestStopWaitsActiveRequest(t *testing.T) {
 	}
 	close(release)
 
+	if err := <-stopc; err != nil {
+		t.Fatalf("Stop = %v, want nil", err)
+	}
+	if !finished.Load() {
+		t.Fatal("Stop returned before the handler finished")
+	}
 	if r := <-respc; r.err != nil || r.status != http.StatusOK {
 		t.Fatalf("response = %d, %v; want 200", r.status, r.err)
 	}
-	if err := <-stopc; err != nil {
-		t.Fatalf("Stop = %v, want nil", err)
+}
+
+var errListenerClose = errors.New("listener close failed")
+
+// closeErrListener — настоящий TCP-слушатель, Close которого возвращает ошибку.
+type closeErrListener struct{ net.Listener }
+
+func (l closeErrListener) Close() error {
+	_ = l.Listener.Close()
+	return errListenerClose
+}
+
+// TestStopShutdownError: ошибка Shutdown, не связанная со сроком ctx, не ведёт
+// к отмене запросов и Close: Stop дожидается обработчика и возвращает её.
+func TestStopShutdownError(t *testing.T) {
+	t.Parallel()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	handlerCtxErr := make(chan error, 1)
+	s, err := New(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.listen = func(ctx context.Context, network, addr string) (net.Listener, error) {
+		ln, err := new(net.ListenConfig).Listen(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return closeErrListener{ln}, nil
+	}
+	s.Handle("GET /slow", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		handlerCtxErr <- r.Context().Err()
+		_, _ = io.WriteString(w, "done")
+	}))
+	base := startServer(t, s)
+
+	client := newClient(t, false)
+	respc := make(chan error, 1)
+	go func() {
+		resp, err := get(context.Background(), client, base+"/slow")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		respc <- err
+	}()
+	<-entered
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stopc := make(chan error, 1)
+	go func() { stopc <- s.Stop(ctx) }()
+	<-s.stopping
+	close(release)
+
+	if err := <-stopc; !errors.Is(err, errListenerClose) {
+		t.Fatalf("Stop = %v, want errListenerClose in chain", err)
+	}
+	if err := <-handlerCtxErr; err != nil {
+		t.Errorf("handler context = %v, want not canceled", err)
+	}
+	if err := <-respc; err != nil {
+		t.Errorf("client: %v", err)
 	}
 }
 

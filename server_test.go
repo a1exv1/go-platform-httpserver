@@ -183,4 +183,7 @@ func TestBaseContextCanceledByStopOnly(t *testing.T) {
 	if err := s.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if s.baseCtx.Err() == nil {
+		t.Error("BaseContext not canceled after Stop")
+	}
 }
