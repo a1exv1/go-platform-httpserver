@@ -8,13 +8,14 @@ package httpserver
 // прислать новые соединения.
 //
 // Drain предназначен для lifecycle.OnShutdown. У debug-сервера его не
-// вызывают: пробы должны работать до конца остановки. Идемпотентен; до Start
-// и после Stop ничего не делает. Не ждёт запросов, но может подождать, пока
+// вызывают: пробы должны работать до конца остановки, для него Drain — пустая
+// операция. Идемпотентен; до Start и
+// после Stop ничего не делает. Не ждёт запросов, но может подождать, пока
 // идущий Start открывает порт.
 func (s *Server) Drain() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.started || s.stopped {
+	if s.debug || !s.started || s.stopped {
 		return
 	}
 	s.draining.Store(true)

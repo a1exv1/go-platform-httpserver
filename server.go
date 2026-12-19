@@ -23,6 +23,9 @@ type Server struct {
 	opts options
 	mux  *http.ServeMux
 
+	// debug — сервер создан NewDebug: цепочка только из recover, Drain не действует.
+	debug bool
+
 	handlerOnce sync.Once
 	handlerVal  http.Handler
 
@@ -96,8 +99,11 @@ func (s *Server) Handle(pattern string, h http.Handler) {
 
 // buildChain собирает цепочку в порядке спецификации, снаружи внутрь: state,
 // telemetry, request-id, access-log, recover, cors (если включён), затем
-// WithMiddleware, последним mux.
+// WithMiddleware, последним mux. У debug-сервера — только recover и mux.
 func (s *Server) buildChain() http.Handler {
+	if s.debug {
+		return s.buildDebugChain()
+	}
 	links := []namedLink{
 		{"state", s.state},
 		{"telemetry", s.telemetry},
@@ -118,6 +124,15 @@ func (s *Server) buildChain() http.Handler {
 		h = link(h)
 	}
 	return h
+}
+
+// buildDebugChain — цепочка debug-сервера: только recover, затем mux.
+func (s *Server) buildDebugChain() http.Handler {
+	link := s.recoverer
+	if s.chainHook != nil {
+		link = hookLink("recover", link, s.chainHook)
+	}
+	return link(s.mux)
 }
 
 // namedLink — звено цепочки с именем для тестового хука порядка.

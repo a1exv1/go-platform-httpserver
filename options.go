@@ -47,7 +47,8 @@ func WithLogger(l *slog.Logger) Option {
 
 // WithMiddleware добавляет middleware (проверка подлинности и др.): они идут в
 // порядке передачи после платформенных звеньев и перед mux. Повторные вызовы
-// дописывают. nil-элемент — паника.
+// дописывают. nil-элемент — паника. У debug-сервера не
+// действует.
 func WithMiddleware(mw ...func(http.Handler) http.Handler) Option {
 	for _, m := range mw {
 		if m == nil {
@@ -64,7 +65,7 @@ func WithMiddleware(mw ...func(http.Handler) http.Handler) Option {
 // Ядро не знает заголовков конкретных протоколов: их отдаёт адаптер, сервис
 // передаёт опцией. Повторные вызовы дописывают. Действует только при
 // непустом Config.CORS.AllowedOrigins. Элемент, не являющийся токеном
-// HTTP, — паника.
+// HTTP, — паника. У debug-сервера не действует.
 func WithCORSHeaders(allowed, exposed []string) Option {
 	for _, v := range allowed {
 		if !validToken(v) {
@@ -85,21 +86,21 @@ func WithCORSHeaders(allowed, exposed []string) Option {
 // WithTracerProvider задаёт провайдер трассировки звена telemetry. nil —
 // otel.GetTracerProvider() на момент сборки цепочки (первый Handler или
 // Start): глобальный провайдер, заданный после New, но до Start, тоже
-// подхватывается. Debug-сервер опцию игнорирует.
+// подхватывается. У debug-сервера не действует.
 func WithTracerProvider(tp trace.TracerProvider) Option {
 	return func(o *options) { o.tracerProvider = tp }
 }
 
 // WithMeterProvider задаёт провайдер метрик звена telemetry. nil —
-// otel.GetMeterProvider() на момент сборки цепочки. Debug-сервер опцию
-// игнорирует.
+// otel.GetMeterProvider() на момент сборки цепочки. У debug-сервера не
+// действует.
 func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(o *options) { o.meterProvider = mp }
 }
 
 // WithPropagator задаёт пропагатор, которым звено telemetry извлекает
 // контекст из заголовков запроса (Extract). nil — otel.GetTextMapPropagator()
-// на момент сборки цепочки. Debug-сервер опцию игнорирует.
+// на момент сборки цепочки. У debug-сервера не действует.
 func WithPropagator(p propagation.TextMapPropagator) Option {
 	return func(o *options) { o.propagator = p }
 }

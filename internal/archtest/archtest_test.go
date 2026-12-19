@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -126,5 +127,16 @@ func TestNoForbiddenModules(t *testing.T) {
 		if prefix, bad := hasPrefix(mod, forbiddenModules); bad {
 			t.Errorf("в графе модулей есть %s (запрещено %q)", mod, prefix)
 		}
+	}
+}
+
+// TestCoreImported: корень использует ядро (health), иначе проверка
+// «из платформы только ядро» пуста.
+func TestCoreImported(t *testing.T) {
+	t.Parallel()
+	p := rootPackage(t)
+	want := coreModule + "/health"
+	if !slices.Contains(p.Deps, want) {
+		t.Errorf("корень не зависит от %s", want)
 	}
 }
