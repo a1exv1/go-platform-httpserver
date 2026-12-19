@@ -34,7 +34,11 @@
 
 11. **vanguard монтируется через `http.StripPrefix`:** `srv.Handle("/api/", http.StripPrefix("/api", sub))`. vanguard ставит на под-mux catch-all `"/"` и сопоставляет пути правил `google.api.http` без префикса; без `StripPrefix` все REST-пути отвечают 404. Рецепт спецификации исправлен, пример в `examples/` проверяет его тестом.
 
+### Документация
+
+12. **Правило `IdleTimeout` в спецификации было перевёрнуто** («таймаут балансировщика больше `IdleTimeout`, иначе уменьшить `IDLE_TIMEOUT`»). Верно обратное: `IdleTimeout` сервера больше таймаута простоя балансировщика в сторону пода, чтобы простаивающее соединение первым закрывал балансировщик; иначе он может отправить запрос в закрытое сервером соединение и ответить 502. Раздел «Требования к сервису и чарту» спецификации и README исправлены.
+
 ## Последствия
 
 - Спецификация и README описывают поведение с учётом этих решений.
-- Пункты 1–10 закреплены тестами корня, пункт 11 — тестом полного цикла в `examples/`.
+- Пункты 1–10 закреплены тестами корня, например: `TestAccessLog` (пункт 1), `TestRecoverAfterHeadersOutcome` и `TestRecoverAbortBeforeHeaders` (2, 3), `TestErrorTypeAborted` (3), `TestSpanNameAndRoute` (4), `TestErrorType` (6), `TestWithMiddlewareNilPanics` (7), `TestRouteEmptyForConnect` (8), `TestCORSPreflightForeignOrigin` (9), `TestCORSWildcardAndCredentials` (10). Пункт 11 — `TestFullCycle` в `examples/service`.

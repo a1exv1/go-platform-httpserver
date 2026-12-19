@@ -57,7 +57,7 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	srv.Handle("GET /files/{id}", httpserver.LongLived(files))
+	srv.Handle("GET /files/{id}", httpserver.LongLived(files)) // files — ваш http.Handler
 
 	app := lifecycle.New(
 		lifecycle.WithLogger(log),
@@ -143,7 +143,7 @@ Debug-сервер: только recover, без телеметрии и access-
 
 - **`terminationGracePeriodSeconds`** — как в README `go-platform-core`: `DrainDelay` + `ShutdownTimeout` + сброс телеметрии + запас = **40s** при умолчаниях. `preStop` не нужен.
 - **Порты:** публичный 8080, debug 8081. Пробы (`/livez`, `/readyz`, `/startupz`) и PodMonitor (`/metrics`) — на debug-порт.
-- **Простой балансировщика** перед подом должен быть больше `IdleTimeout` сервера (120s), иначе уменьшите `HTTP_IDLE_TIMEOUT` под него: иначе сервер закроет соединение, которое балансировщик считает живым.
+- **`IdleTimeout` сервера** (120s) должен быть больше таймаута простоя балансировщика в сторону пода: простаивающее соединение первым закрывает балансировщик. Если первым закроет сервер, балансировщик может отправить запрос в уже закрытое соединение и ответить клиенту 502. Иначе поднимите `HTTP_IDLE_TIMEOUT` (или уменьшите таймаут балансировщика).
 - **Debug-порт не публикуется** наружу (Service без него или NetworkPolicy): пробы выводят тексты ошибок проверок, pprof раскрывает внутренности процесса.
 
 ## Безопасность
@@ -254,7 +254,7 @@ srv.Handle("GET /files/{id}", httpserver.LongLived(http.HandlerFunc(func(w http.
 })))
 ```
 
-`LongLived` снимает `ReadTimeout`/`WriteTimeout` только с этого обработчика. Ошибка записи после заголовков статус уже не поменяет — её остаётся записать в лог.
+`LongLived` снимает `ReadTimeout`/`WriteTimeout` только с этого обработчика (о `WRITE_TIMEOUT` — в разделе «Переменные окружения»). Ошибка записи после заголовков статус уже не поменяет — её остаётся записать в лог.
 
 ### Границы бакетов
 
@@ -313,10 +313,6 @@ func (requestIDPropagator) Fields() []string { return []string{"X-Request-Id"} }
 tel, err := otelx.Setup(ctx, cfg.OTel, info, otelx.WithPropagator(propagation.NewCompositeTextMapPropagator(
 	propagation.TraceContext{}, propagation.Baggage{}, requestIDPropagator{})))
 ```
-
-### `WriteTimeout`
-
-60s обрывают ответ дольше минуты: поднимите `HTTP_WRITE_TIMEOUT` для всего сервера или оберните обработчик в `httpserver.LongLived` (см. «Отдача файла потоком»).
 
 ### Protovalidate и reflection
 
