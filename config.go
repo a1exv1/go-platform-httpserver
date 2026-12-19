@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -38,7 +40,8 @@ type Config struct {
 	CORS CORSConfig `envPrefix:"CORS_"` // только публичный сервер
 }
 
-// CORSConfig — настройки CORS публичного сервера.
+// CORSConfig — настройки CORS публичного сервера. Если среди AllowedOrigins
+// есть "*", он перекрывает остальные источники.
 type CORSConfig struct {
 	AllowedOrigins   []string `env:"ALLOWED_ORIGINS"` // пусто — CORS выключен; "*" — любой источник
 	AllowedMethods   []string `env:"ALLOWED_METHODS"` // сверх GET, HEAD, POST (их браузер разрешает сам)
@@ -116,18 +119,30 @@ func appendTokenErrs(errs []error, field string, vals []string) []error {
 	return errs
 }
 
-// validOrigin — scheme://host[:port], scheme http или https, без пути, query,
-// фрагмента и userinfo.
+// validOrigin — каноническая форма Origin, которую шлёт браузер:
+// scheme://host[:port] строчными буквами, схема http или https, порт 1–65535,
+// без пути, query, фрагмента и userinfo. IPv6 — в скобках: http://[::1]:8080.
 func validOrigin(s string) bool {
+	if s == "" || s != strings.ToLower(s) || strings.Contains(s, "#") {
+		return false
+	}
 	u, err := url.Parse(s)
 	if err != nil {
 		return false
 	}
-	return (u.Scheme == "http" || u.Scheme == "https") &&
-		u.Host != "" && u.Hostname() != "" &&
-		u.Path == "" && u.RawPath == "" &&
-		u.RawQuery == "" && !u.ForceQuery &&
-		u.Fragment == "" && u.User == nil && !u.OmitHost
+	if (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Hostname() == "" || u.OmitHost || u.User != nil ||
+		u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery ||
+		u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 // validToken — непустой токен RFC 9110 (tchar).
@@ -139,19 +154,10 @@ func validToken(s string) bool {
 		b := s[i]
 		switch {
 		case b >= '0' && b <= '9', b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z':
-		case b < 0x80 && containsByte("!#$%&'*+-.^_`|~", b):
+		case strings.IndexByte("!#$%&'*+-.^_`|~", b) >= 0:
 		default:
 			return false
 		}
 	}
 	return true
-}
-
-func containsByte(set string, b byte) bool {
-	for i := 0; i < len(set); i++ {
-		if set[i] == b {
-			return true
-		}
-	}
-	return false
 }
