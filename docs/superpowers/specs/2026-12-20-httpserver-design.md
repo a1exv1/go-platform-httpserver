@@ -250,14 +250,14 @@ app.Add("http", srv)
 
 - **Без модуля**: `http.Server` с `Protocols`, таймаутами и `lifecycle.Func(start, stop)` — на экран.
 - **Connect без адаптера**: в connect-go v2 генератор даёт только `Register<Svc>Handler(*connect.Server, impl)`; монтирование — `connecthttp.Mount(srv, cs)` (`Server.Handle` совпадает с `connecthttp.ServeMux`). Стриминговые процедуры без адаптера обрываются по `ReadTimeout`/`WriteTimeout` (в HTTP/2 — на поток): рецепт это говорит прямо и предлагает адаптер или свой mux-обёртку с `LongLived`. С адаптером — README `go-platform-connect`.
-- **REST-пути из `google.api.http`**: `vanguard.Mount(sub, cs)` на под-mux, `srv.Handle("/api/", sub)`: vanguard ставит catch-all `"/"`. Цепочка ядра покрывает и его.
+- **REST-пути из `google.api.http`**: транскодер vanguard на под-mux, `srv.Handle("/api/", http.StripPrefix("/api", sub))`: vanguard ставит catch-all `"/"` и ждёт пути без префикса. Цепочка ядра покрывает и его.
 - **Отдача файла потоком**: обычный обработчик, `LongLived`, `Content-Disposition`, `Content-Type`, `io.Copy` без буфера в памяти.
 - **Границы бакетов**: View SDK (`otelx.WithView`).
 - **Сервис на границе сети**: `HTTP_IGNORE_REMOTE_CONTEXT=true`, что меняется, как читать доверенный заголовок фронтенда своим middleware.
 - **Request-id дальше по цепочке**: пропагатор, который в `Inject` пишет `httpserver.RequestID(ctx)` в `X-Request-Id`.
 - **`WriteTimeout`**: 60s обрывает ответ дольше минуты — поднять `WRITE_TIMEOUT` или `LongLived`.
 
-`examples/` — отдельный модуль `github.com/a1exv1/go-platform-httpserver/examples` (`replace ../`): vanguard требует `google.golang.org/grpc` в `go.mod` и находится в alpha; proto (`testdata/`) и сгенерированный код живут в нём, чтобы connect и protobuf не попали в `go.mod` ядра. Сервис на `core`: унарные процедуры Connect через `connecthttp.Mount` без адаптера (стримов в примере ядра нет), REST через vanguard на `/api/`, отдача файла, debug-сервер. Тест полного цикла — условие выпуска. В `ci.yml` — второй вызов `go-library` с `working-directory: examples`.
+`examples/` — отдельный модуль `github.com/a1exv1/go-platform-httpserver/examples` (`replace ../`): vanguard находится в alpha и тянет `google.golang.org/grpc` в граф модулей; proto (`testdata/`) и сгенерированный код живут в нём, чтобы connect и protobuf не попали в `go.mod` ядра. Сервис на `core`: унарные процедуры Connect через `connecthttp.Mount` без адаптера (стримов в примере ядра нет), REST через vanguard на `/api/`, отдача файла, debug-сервер. Тест полного цикла — условие выпуска. В `ci.yml` — второй вызов `go-library` с `working-directory: examples`.
 
 ## Тесты
 
