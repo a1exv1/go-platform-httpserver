@@ -34,7 +34,8 @@ import (
 type config struct {
 	HTTP  httpserver.Config
 	Debug httpserver.Config
-	// DrainDelay и ShutdownTimeout — нуль: значения lifecycle.ServicePreset.
+	// DrainDelay и ShutdownTimeout: нуль и отрицательные — значения lifecycle.ServicePreset
+	// (отрицательные lifecycle не принимает).
 	DrainDelay      time.Duration
 	ShutdownTimeout time.Duration
 
@@ -56,17 +57,17 @@ func main() {
 func mainCode() int {
 	ctx, stop := lifecycle.NotifyContext(context.Background())
 	defer stop()
-	if err := run(ctx, config{}, nil); err != nil {
+	if err := run(ctx, config{}, slog.Default(), nil); err != nil {
 		slog.ErrorContext(ctx, "service stopped with error", slog.Any("err", err))
 		return 1
 	}
 	return 0
 }
 
-// run собирает сервис и работает до отмены ctx. onStarted (может быть nil)
-// получает адреса публичного и debug-сервера после запуска всех компонентов.
-func run(ctx context.Context, cfg config, onStarted func(httpAddr, debugAddr net.Addr)) error {
-	log := slog.Default()
+// run собирает сервис и работает до отмены ctx. log — логгер всех компонентов.
+// onStarted (может быть nil) получает адреса публичного и debug-сервера после
+// запуска всех компонентов.
+func run(ctx context.Context, cfg config, log *slog.Logger, onStarted func(httpAddr, debugAddr net.Addr)) error {
 	prop := propagation.NewCompositeTextMapPropagator(
 		propagation.TraceContext{}, propagation.Baggage{}, tenantPropagator{})
 
@@ -92,7 +93,7 @@ func run(ctx context.Context, cfg config, onStarted func(httpAddr, debugAddr net
 	}
 	srv.Handle("/api/", http.StripPrefix("/api", rest))
 	// Отдача файла: дольше WriteTimeout, поэтому LongLived.
-	srv.Handle("GET /files/{name}", httpserver.LongLived(http.HandlerFunc(serveFile)))
+	srv.Handle("GET /files/{name}", httpserver.LongLived(fileHandler(log)))
 
 	opts := []lifecycle.Option{
 		lifecycle.ServicePreset(),
@@ -101,10 +102,10 @@ func run(ctx context.Context, cfg config, onStarted func(httpAddr, debugAddr net
 		lifecycle.OnShutdown(hl.MarkShuttingDown),
 		lifecycle.OnShutdown(srv.Drain),
 	}
-	if cfg.DrainDelay != 0 {
+	if cfg.DrainDelay > 0 {
 		opts = append(opts, lifecycle.WithDrainDelay(cfg.DrainDelay))
 	}
-	if cfg.ShutdownTimeout != 0 {
+	if cfg.ShutdownTimeout > 0 {
 		opts = append(opts, lifecycle.WithShutdownTimeout(cfg.ShutdownTimeout))
 	}
 	if onStarted != nil {
@@ -157,25 +158,31 @@ func (s *filesService) Slow(ctx context.Context, _ *examplev1.SlowRequest) (*exa
 // reportCSV — содержимое файла report.csv.
 const reportCSV = "id,name\n1,alpha\n2,beta\n"
 
-// serveFile отдаёт файл потоком: строки пишутся прямо в ответ, без буфера
+// fileHandler отдаёт файл потоком: строки пишутся прямо в ответ, без буфера
 // со всем файлом в памяти.
-func serveFile(w http.ResponseWriter, r *http.Request) {
-	if r.PathValue("name") != "report.csv" {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/csv")
-	w.Header().Set("Content-Disposition", `attachment; filename="report.csv"`)
-	if t := tenantFromContext(r.Context()); t != "" {
-		w.Header().Set("X-Tenant", t)
-	}
-	cw := csv.NewWriter(w)
-	for _, row := range [][]string{{"id", "name"}, {"1", "alpha"}, {"2", "beta"}} {
-		if err := cw.Write(row); err != nil {
-			return // клиент ушёл: ответ уже начат, писать некуда
+func fileHandler(log *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("name") != "report.csv" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/csv")
+		w.Header().Set("Content-Disposition", `attachment; filename="report.csv"`)
+		if t := tenantFromContext(r.Context()); t != "" {
+			w.Header().Set("X-Tenant", t)
+		}
+		cw := csv.NewWriter(w)
+		for _, row := range [][]string{{"id", "name"}, {"1", "alpha"}, {"2", "beta"}} {
+			if err := cw.Write(row); err != nil {
+				break // ошибка записи в ответ; её же вернёт cw.Error ниже
+			}
+		}
+		cw.Flush()
+		// Заголовки уже отправлены: статус не поменять, остаётся записать в лог.
+		if err := cw.Error(); err != nil {
+			log.WarnContext(r.Context(), "file stream interrupted", slog.Any("err", err))
 		}
 	}
-	cw.Flush()
 }
 
 // tenantKey — ключ значения tenantPropagator в ctx.

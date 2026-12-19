@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -36,18 +37,15 @@ func (c headerClient) Do(r *http.Request) (*http.Response, error) {
 	return c.client.Do(r)
 }
 
-// h2cClient — клиент HTTP/2 без TLS (prior knowledge).
-func h2cClient() *http.Client {
+// newClient — клиент с заданными протоколами и своим пулом соединений,
+// простаивающие соединения закрываются в конце теста.
+func newClient(t *testing.T, set func(*http.Protocols)) *http.Client {
+	t.Helper()
 	var p http.Protocols
-	p.SetUnencryptedHTTP2(true)
-	return &http.Client{Transport: &http.Transport{Protocols: &p}}
-}
-
-// http1Client — отдельный клиент HTTP/1.1 со своим пулом соединений.
-func http1Client() *http.Client {
-	var p http.Protocols
-	p.SetHTTP1(true)
-	return &http.Client{Transport: &http.Transport{Protocols: &p}}
+	set(&p)
+	c := &http.Client{Transport: &http.Transport{Protocols: &p}}
+	t.Cleanup(c.CloseIdleConnections)
+	return c
 }
 
 // get выполняет GET и возвращает статус, заголовки и тело ответа.
@@ -96,7 +94,8 @@ func TestFullCycle(t *testing.T) {
 	slowEntered := make(chan struct{})
 	slowRelease := make(chan struct{})
 	cfg := config{
-		DrainDelay:      100 * time.Millisecond,
+		// Пауза drain — окно, в котором тест видит Connection: close от Drain.
+		DrainDelay:      time.Second,
 		ShutdownTimeout: waitTimeout,
 		slow:            slowGate{entered: slowEntered, release: slowRelease},
 	}
@@ -109,7 +108,7 @@ func TestFullCycle(t *testing.T) {
 	defer cancel()
 	runErr := make(chan error, 1)
 	go func() {
-		runErr <- run(ctx, cfg, func(httpAddr, debugAddr net.Addr) {
+		runErr <- run(ctx, cfg, slog.New(slog.DiscardHandler), func(httpAddr, debugAddr net.Addr) {
 			started <- addrs{httpAddr, debugAddr}
 		})
 	}()
@@ -126,8 +125,10 @@ func TestFullCycle(t *testing.T) {
 	debugBase := "http://" + a.debug.String()
 	tenant := http.Header{"X-Tenant": {"acme"}}
 	reqCtx := t.Context()
+	h1 := newClient(t, func(p *http.Protocols) { p.SetHTTP1(true) })
+	h2c := newClient(t, func(p *http.Protocols) { p.SetUnencryptedHTTP2(true) }) // prior knowledge
 
-	if status, _, _ := get(reqCtx, t, http.DefaultClient, debugBase+"/readyz", nil); status != http.StatusOK {
+	if status, _, _ := get(reqCtx, t, h1, debugBase+"/readyz", nil); status != http.StatusOK {
 		t.Fatalf("/readyz после запуска: %d, ожидался 200", status)
 	}
 
@@ -144,7 +145,7 @@ func TestFullCycle(t *testing.T) {
 				}
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("X-Tenant", "acme")
-				resp, err := http1Client().Do(req)
+				resp, err := h1.Do(req)
 				if err != nil {
 					return nil, err
 				}
@@ -155,13 +156,13 @@ func TestFullCycle(t *testing.T) {
 				return decodeFile(resp.Body)
 			}},
 			{"connect client", func(*testing.T) (*examplev1.GetFileResponse, error) {
-				return rpcClient(base, http1Client(), tenant).GetFile(reqCtx, &examplev1.GetFileRequest{Id: "42"})
+				return rpcClient(base, h1, tenant).GetFile(reqCtx, &examplev1.GetFileRequest{Id: "42"})
 			}},
 			{"grpc h2c", func(*testing.T) (*examplev1.GetFileResponse, error) {
-				return rpcClient(base, h2cClient(), tenant, connecthttp.WithGRPC()).GetFile(reqCtx, &examplev1.GetFileRequest{Id: "42"})
+				return rpcClient(base, h2c, tenant, connecthttp.WithGRPC()).GetFile(reqCtx, &examplev1.GetFileRequest{Id: "42"})
 			}},
 			{"rest vanguard", func(t *testing.T) (*examplev1.GetFileResponse, error) {
-				status, header, body := get(reqCtx, t, http.DefaultClient, base+"/api/v1/files/42", tenant)
+				status, header, body := get(reqCtx, t, h1, base+"/api/v1/files/42", tenant)
 				if status != http.StatusOK {
 					return nil, fmt.Errorf("REST: статус %d: %s", status, body)
 				}
@@ -173,6 +174,7 @@ func TestFullCycle(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
 				got, err := tt.call(t)
 				if err != nil {
 					t.Fatal(err)
@@ -189,7 +191,7 @@ func TestFullCycle(t *testing.T) {
 	})
 
 	t.Run("file", func(t *testing.T) {
-		status, header, body := get(reqCtx, t, http.DefaultClient, base+"/files/report.csv", tenant)
+		status, header, body := get(reqCtx, t, h1, base+"/files/report.csv", tenant)
 		if status != http.StatusOK {
 			t.Fatalf("статус %d, ожидался 200", status)
 		}
@@ -206,7 +208,7 @@ func TestFullCycle(t *testing.T) {
 			t.Errorf("тело %q, ожидалось %q", body, reportCSV)
 		}
 
-		if status, _, _ := get(reqCtx, t, http.DefaultClient, base+"/files/missing.csv", nil); status != http.StatusNotFound {
+		if status, _, _ := get(reqCtx, t, h1, base+"/files/missing.csv", nil); status != http.StatusNotFound {
 			t.Errorf("неизвестный файл: статус %d, ожидался 404", status)
 		}
 	})
@@ -216,7 +218,7 @@ func TestFullCycle(t *testing.T) {
 	var slowResp *examplev1.SlowResponse
 	go func() {
 		var err error
-		slowResp, err = rpcClient(base, h2cClient(), nil).Slow(reqCtx, &examplev1.SlowRequest{})
+		slowResp, err = rpcClient(base, h2c, nil).Slow(reqCtx, &examplev1.SlowRequest{})
 		slowDone <- err
 	}()
 	select {
@@ -231,9 +233,26 @@ func TestFullCycle(t *testing.T) {
 
 	// Готовность снята сразу (OnShutdown), debug-сервер работает до конца остановки.
 	pollUntil(t, "/readyz 503", func() bool {
-		status, _, _ := get(reqCtx, t, http.DefaultClient, debugBase+"/readyz", nil)
+		status, _, _ := get(reqCtx, t, h1, debugBase+"/readyz", nil)
 		return status == http.StatusServiceUnavailable
 	})
+	// Drain: публичный сервер ещё отвечает (пауза drain), но HTTP/1.1-ответы несут
+	// Connection: close, и клиент не переиспользует соединение.
+	drainReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/files/report.csv", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drainResp, err := h1.Do(drainReq)
+	if err != nil {
+		t.Fatalf("запрос во время drain: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, drainResp.Body)
+	_ = drainResp.Body.Close()
+	if drainResp.StatusCode != http.StatusOK || !drainResp.Close {
+		t.Fatalf("во время drain: статус %d, Close %v; ожидались 200 и Connection: close",
+			drainResp.StatusCode, drainResp.Close)
+	}
+
 	// После паузы drain Stop закрывает слушатель публичного сервера, а Slow ещё активен.
 	pollUntil(t, "слушатель публичного сервера закрыт", func() bool {
 		conn, err := (&net.Dialer{}).DialContext(reqCtx, "tcp", a.http.String())
