@@ -164,8 +164,8 @@ func (s *Server) Handler() http.Handler {
 // Start открывает порт Config.Addr и запускает Serve в горутине. Ошибка
 // порта — ошибка Start, после неё Start можно вызвать снова. Если ctx уже
 // отменён или истёк, Start порт не открывает и возвращает ошибку с ctx.Err()
-// в цепочке (контракт lifecycle.Component); Start можно вызвать снова. Повторный Start
-// после успешного — ErrAlreadyStarted. ctx нужен только на время открытия
+// в цепочке (контракт lifecycle.Component); Start можно вызвать снова.
+// Повторный Start после успешного — ErrAlreadyStarted. ctx нужен только на время открытия
 // порта: запросы получают контекст сервера, его отменяет Stop.
 func (s *Server) Start(ctx context.Context) error {
 	s.mu.Lock()

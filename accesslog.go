@@ -16,9 +16,9 @@ const accessLogMessage = "http request"
 // (без query), route, status, duration, request_size (байт тела, прочитанных
 // обработчиком), response_size, remote_addr, user_agent; code и err —
 // только если заданы в Outcome; client_request_id — только если задан.
-// request_id и trace_id добавляет из ctx логгер logx (см. WithLogger). Тела и заголовки не пишутся.
-// path и user_agent приходят от клиента: длиннее maxFieldBytes (512 байт) они
-// обрезаются по границе руны с пометкой "…" в конце.
+// request_id и trace_id добавляет из ctx логгер logx (см. WithLogger). Тела
+// и заголовки не пишутся. path и user_agent приходят от клиента: длиннее
+// maxFieldBytes (512 байт) они обрезаются по границе руны с пометкой "…".
 //
 // status — отправленный HTTP-статус; 200, если обработчик ничего не записал и
 // вернулся; 0 (уровень Warn), если ответ оборвался паникой до заголовков.

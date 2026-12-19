@@ -16,9 +16,10 @@ const panicMessage = "http handler panic"
 
 // recoverer — звено recover. Паника до отправки заголовков: ответ 500 без
 // тела и без заголовков обработчика (остаются только платформенные, см.
-// dropHandlerHeaders), стек — отдельной записью Error, Outcome{Status: 500, Err}. Паника
-// после заголовков: стек в лог, Outcome{Status: 500, Err, Level: Error}
-// (статус клиенту уже ушёл, но спан — ошибка), затем
+// dropHandlerHeaders), стек — отдельной записью Error,
+// Outcome{Status: 500, Err}. Паника после заголовков: стек в лог,
+// Outcome{Status: 500, Err, Level: Error} (статус клиенту уже ушёл, но спан —
+// ошибка), затем
 // panic(http.ErrAbortHandler) — net/http рвёт соединение (HTTP/1) или поток
 // (HTTP/2), и клиент не примет обрезанный ответ за успешный.
 // http.ErrAbortHandler от обработчика пробрасывается без стека; в Outcome.Err
