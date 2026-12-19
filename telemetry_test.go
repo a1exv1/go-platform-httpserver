@@ -327,11 +327,17 @@ func TestErrorTypeAborted(t *testing.T) {
 	if _, ok := a["http.response.status_code"]; ok {
 		t.Errorf("status_code = %d, want none", a["http.response.status_code"].AsInt64())
 	}
-	if m := env.metric(t, "http.server.active_requests"); m != nil {
-		for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
-			if dp.Value != 0 {
-				t.Errorf("active_requests = %d after abort, want 0", dp.Value)
-			}
+	m := env.metric(t, "http.server.active_requests")
+	if m == nil {
+		t.Fatal("http.server.active_requests not recorded")
+	}
+	dps := m.Data.(metricdata.Sum[int64]).DataPoints
+	if len(dps) == 0 {
+		t.Fatal("http.server.active_requests has no data points")
+	}
+	for _, dp := range dps {
+		if dp.Value != 0 {
+			t.Errorf("active_requests = %d after abort, want 0", dp.Value)
 		}
 	}
 }
