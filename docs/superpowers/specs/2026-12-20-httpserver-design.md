@@ -68,7 +68,10 @@
 
 ### Drain
 
-`SetKeepAlivesEnabled(false)` в HTTP/2 GOAWAY не шлёт ([golang/go#26303](https://github.com/golang/go/issues/26303), ADR 0001). Поэтому `Drain` = `SetKeepAlivesEnabled(false)` для HTTP/1 + заголовок `Connection: close` в каждом ответе: по нему сервер HTTP/2 шлёт GOAWAY `NO_ERROR` и дорабатывает потоки. Отвергнуто: ранний `Shutdown` (закрывает слушатель до конца паузы drain, а балансировщики ещё шлют новые соединения).
+`Drain` = флаг + заголовок `Connection: close` в каждом следующем ответе. HTTP/1 закрывает соединение после такого ответа; сервер HTTP/2 по нему шлёт GOAWAY `NO_ERROR` и дорабатывает потоки. Простаивающие соединения `Drain` не трогает: в паузе drain балансировщик ещё шлёт по ним запросы, каждый получает ответ с `Connection: close`, а оставшиеся простаивающие закрывает `Shutdown` после паузы. Отвергнуто:
+
+- ранний `Shutdown` — закрывает слушатель до конца паузы drain, а балансировщики ещё шлют новые соединения;
+- `SetKeepAlivesEnabled(false)` — сразу закрывает простаивающие соединения HTTP/1, хотя балансировщик ещё может отправить по ним запрос: запрос в пути получает сброс, и прокси без повтора отвечает на POST 502. В HTTP/2 GOAWAY он к тому же не шлёт ([golang/go#26303](https://github.com/golang/go/issues/26303), ADR 0001). Исправлено на финальном ревью, [ADR 0002](../../adr/0002-implementation-clarifications.md).
 
 ## Пакеты
 
@@ -199,7 +202,7 @@ func WithCORSHeaders(allowed, exposed []string) Option   // заголовки �
 
 - **`Start`**: `net.ListenConfig.Listen(ctx, "tcp", Addr)` — ошибка порта даёт ошибку `Start`; затем `Serve` в горутине и возврат. `http.Server`: `Protocols` HTTP/1 + h2c, таймауты из `Config`, `BaseContext` — ctx сервера со своей отменой (не ctx `Start`), `ErrorLog` — `slog.NewLogLogger` на уровне Warn. Повторный `Start` — `ErrAlreadyStarted`.
 - **`Failed`**: `Serve` вернул не `http.ErrServerClosed` до `Stop` — одна неблокирующая отправка; после `Stop` не пишет; канал не закрывается.
-- **`Drain`**: флаг + `SetKeepAlivesEnabled(false)`. Идемпотентен, не блокируется; до `Start` и после `Stop` без эффекта. У debug-сервера не вызывается: пробы работают до конца остановки.
+- **`Drain`**: флаг; звено state по нему ставит `Connection: close` в каждый ответ. Простаивающие соединения не закрывает — их закрывает `Shutdown` после паузы. Идемпотентен, не блокируется; до `Start` и после `Stop` без эффекта. У debug-сервера не вызывается: пробы работают до конца остановки.
 - **`Stop(ctx)`** возвращается не позже дедлайна ctx (контракт `lifecycle.Component`). Пусть `D` — дедлайн, `g = min(1s, (D − сейчас)/2)`:
   1. закрывает канал `Stopping`;
   2. `Shutdown` до `D − g` — мягкая остановка;

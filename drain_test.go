@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -119,7 +120,7 @@ func tracedGet(ctx context.Context, c *http.Client, url string) traced {
 	return traced{status: resp.StatusCode, reused: reused}
 }
 
-// slowServer — сервер с маршрутами /ok и /slow; /slow закрывает entered и
+// slowServer — сервер с маршрутами /ok (любой метод) и GET /slow; /slow закрывает entered и
 // ждёт release. release можно звать много раз; Cleanup зовёт его до Stop,
 // чтобы упавший тест не оставил обработчик висеть.
 func slowServer(t *testing.T) (s *Server, base string, entered <-chan struct{}, release func()) {
@@ -132,7 +133,7 @@ func slowServer(t *testing.T) (s *Server, base string, entered <-chan struct{}, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Handle("GET /ok", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	s.Handle("/ok", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	}))
 	s.Handle("GET /slow", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -224,8 +225,9 @@ func TestDrainHTTP1(t *testing.T) {
 	}
 }
 
-// TestStateSetsConnectionClose проверяет само звено state: заголовок ставит
-// оно, а не только SetKeepAlivesEnabled. Без заголовка HTTP/2 не шлёт GOAWAY.
+// TestStateSetsConnectionClose проверяет само звено state: Connection: close
+// после Drain ставит оно. По этому заголовку HTTP/1 закрывает соединение после
+// ответа, а HTTP/2 шлёт GOAWAY.
 func TestStateSetsConnectionClose(t *testing.T) {
 	t.Parallel()
 
@@ -272,8 +274,8 @@ func TestDrainH2CGoAway(t *testing.T) {
 	if b := tracedGet(t.Context(), client, base+"/ok"); b.err != nil || b.status != http.StatusOK || !b.reused {
 		t.Fatalf("B = %d reused=%v err=%v; want 200 on the same connection", b.status, b.reused, b.err)
 	}
-	// GOAWAY приходит, пока A ещё активен: его вызывает Connection: close,
-	// а не простой соединения после SetKeepAlivesEnabled(false).
+	// GOAWAY приходит, пока A ещё активен: его вызывает Connection: close
+	// в ответе B, а не простой соединения.
 	if code := waitGoAway(t, goAway); code != 0 {
 		t.Errorf("GOAWAY code = %d, want NO_ERROR (0)", code)
 	}
@@ -395,5 +397,113 @@ func TestDrainConcurrentWithStop(t *testing.T) {
 	wg.Wait()
 	if err := <-stopc; err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// TestDrainIdleHTTP1Reused: простаивающее keep-alive соединение HTTP/1,
+// открытое до Drain, после Drain принимает запрос (балансировщик ещё шлёт
+// трафик в паузе drain), отвечает 200 с Connection: close и только затем
+// закрывается сервером — без сброса. Закрывать такие соединения сразу нельзя:
+// POST через прокси без повтора получил бы reset или 502.
+func TestDrainIdleHTTP1Reused(t *testing.T) {
+	t.Parallel()
+
+	t.Run("transport", func(t *testing.T) {
+		t.Parallel()
+
+		s, base, _, _ := slowServer(t)
+		client := newClient(t, false)
+		if a := tracedGet(t.Context(), client, base+"/ok"); a.err != nil || a.status != http.StatusOK {
+			t.Fatalf("A = %d err=%v; want 200", a.status, a.err)
+		}
+
+		s.Drain()
+
+		var reused bool
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/ok", strings.NewReader("body"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST after Drain: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !reused || !resp.Close {
+			t.Fatalf("B = %d reused=%v close=%v; want 200 on the same connection with Connection: close",
+				resp.StatusCode, reused, resp.Close)
+		}
+	})
+
+	t.Run("raw connection", func(t *testing.T) {
+		t.Parallel()
+
+		s, _, _, _ := slowServer(t)
+		conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", s.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		br := bufio.NewReader(conn)
+		// roundTrip шлёт POST и возвращает resp.Close (Connection: close).
+		roundTrip := func(name string) bool {
+			t.Helper()
+			if _, err := io.WriteString(conn, "POST /ok HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbody"); err != nil {
+				t.Fatalf("%s: write: %v", name, err)
+			}
+			resp, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatalf("%s: read response: %v", name, err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s: status = %d, want 200", name, resp.StatusCode)
+			}
+			return resp.Close
+		}
+
+		if roundTrip("A") {
+			t.Fatal("A: Connection: close before Drain")
+		}
+		s.Drain()
+		if !roundTrip("B") {
+			t.Fatal("B: want Connection: close after Drain")
+		}
+		// После ответа с Connection: close сервер закрывает соединение
+		// корректно: чтение даёт EOF, а не сброс.
+		if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+			t.Fatalf("read after B = %v, want EOF", err)
+		}
+	})
+}
+
+// TestDrainIdleH2CReused: соединение h2c без потоков в паузе drain принимает
+// запрос, а GOAWAY приходит после ответа на него.
+func TestDrainIdleH2CReused(t *testing.T) {
+	t.Parallel()
+
+	s, base, _, _ := slowServer(t)
+	client, goAway := h2cTapClient(t)
+	if a := tracedGet(t.Context(), client, base+"/ok"); a.err != nil || a.status != http.StatusOK {
+		t.Fatalf("A = %d err=%v; want 200", a.status, a.err)
+	}
+
+	s.Drain()
+
+	// Транспорт не берёт для нового запроса соединение, получившее GOAWAY:
+	// Reused == true значит, что GOAWAY до запроса B не было.
+	if b := tracedGet(t.Context(), client, base+"/ok"); b.err != nil || b.status != http.StatusOK || !b.reused {
+		t.Fatalf("B = %d reused=%v err=%v; want 200 on the same connection", b.status, b.reused, b.err)
+	}
+	if code := waitGoAway(t, goAway); code != 0 {
+		t.Errorf("GOAWAY code = %d, want NO_ERROR (0)", code)
 	}
 }
