@@ -82,13 +82,15 @@ func newServer(cfg Config, o options) *Server {
 }
 
 // state — внешнее звено цепочки. После Drain ставит в ответ Connection: close:
-// HTTP/1 закрывает соединение после ответа, HTTP/2 шлёт GOAWAY.
+// HTTP/1 закрывает соединение после ответа, HTTP/2 шлёт GOAWAY. Кладёт в
+// контекст запроса канал s.stopping для Stopping.
 func (s *Server) state(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
 		}
-		next.ServeHTTP(w, r)
+		ctx := context.WithValue(r.Context(), stoppingKey{}, (<-chan struct{})(s.stopping))
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
