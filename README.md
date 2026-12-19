@@ -115,7 +115,7 @@ Debug-сервер читает тот же тип `Config`, но `IgnoreRemoteC
 2. **telemetry** — `Extract` пропагатора, спан SERVER `"{METHOD} {route}"`, метрики `http.server.request.duration` (бакеты 0.005…10 s плюс 30, 60, 120 s) и `http.server.active_requests`, заголовок `X-Trace-Id`.
 3. **request-id** — входящий `X-Request-Id` (печатный ASCII, до 128 байт) или новый (16 байт hex), в ответ `X-Request-Id`, в логи — `request_id` через `logx`.
 4. **access-log** — одна запись на запрос: `method`, `path` (без query), `route`, `status`, `code`, `duration`, `request_size`, `response_size`, `remote_addr`, `user_agent`, `err`. Тела и заголовки не пишутся. Уровень — `Outcome.Level`, иначе по статусу: ≥ 500 — Error, ≥ 400 — Warn.
-5. **recover** — паника до заголовков: 500 без тела; после заголовков — обрыв соединения или потока, чтобы клиент не принял обрезанный ответ за успешный. Стек — в лог.
+5. **recover** — паника до заголовков: 500 без тела и без заголовков обработчика (`Set-Cookie`, `Location`, `Cache-Control` и др.; остаются `X-Request-Id`, `X-Trace-Id`, `Access-Control-*`, `Vary`, `Connection`); после заголовков — обрыв соединения или потока, чтобы клиент не принял обрезанный ответ за успешный. Стек — в лог.
 6. **cors** — если задан `CORS_ALLOWED_ORIGINS`; preflight отвечается здесь, до проверки подлинности.
 7. **`WithMiddleware`**.
 8. **mux** (`Handle`, шаблоны Go 1.22+). Своего 404 нет.
@@ -152,7 +152,7 @@ Debug-сервер: только recover, без телеметрии и access-
 - **Сервис на границе сети** (принимает запросы из интернета, а не от сервисов платформы) — `HTTP_IGNORE_REMOTE_CONTEXT=true`: чужому контексту трассировки, baggage и значениям пропагатора нельзя доверять. См. рецепт ниже.
 - **`X-Forwarded-For` и `Forwarded` не разбираются:** `remote_addr` в access-log — адрес соединения (обычно балансировщика). Доверять ли прокси — решение сервиса: своё middleware через `WithMiddleware`.
 - **Query не пишется** ни в access-log, ни в спан (`url.query` — сознательное отступление от semconv, [ADR 0002](docs/adr/0002-implementation-clarifications.md)): в нём бывают токены. Путь пишется — не кладите секреты в путь.
-- **Клиенту не уходит ничего внутреннего:** паника — 500 без тела, `Outcome.Err` — только в access-log.
+- **Клиенту не уходит ничего внутреннего:** паника — 500 без тела и без заголовков обработчика, `Outcome.Err` — только в access-log.
 - **Лимит тела** ядро не ставит: у RPC его ставит адаптер (на сообщение), у обычного обработчика — `http.MaxBytesHandler` или `http.MaxBytesReader`.
 
 ## Рецепты

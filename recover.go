@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 
 	"github.com/a1exv1/go-platform-httpserver/internal/respwriter"
 )
@@ -14,7 +15,8 @@ import (
 const panicMessage = "http handler panic"
 
 // recoverer — звено recover. Паника до отправки заголовков: ответ 500 без
-// тела, стек — отдельной записью Error, Outcome{Status: 500, Err}. Паника
+// тела и без заголовков обработчика (остаются только платформенные, см.
+// dropHandlerHeaders), стек — отдельной записью Error, Outcome{Status: 500, Err}. Паника
 // после заголовков: стек в лог, Outcome{Status: 500, Err, Level: Error}
 // (статус клиенту уже ушёл, но спан — ошибка), затем
 // panic(http.ErrAbortHandler) — net/http рвёт соединение (HTTP/1) или поток
@@ -73,11 +75,22 @@ func (s *Server) handlePanic(rw *respwriter.Writer, r *http.Request, v any) {
 	if st != nil {
 		st.updateOutcome(func(o *Outcome) { *o = Outcome{Status: http.StatusInternalServerError, Err: cause} })
 	}
-	// Заголовки тела, выставленные обработчиком до паники, к пустому ответу 500
-	// не относятся.
-	h := rw.Header()
-	h.Del("Content-Type")
-	h.Del("Content-Length")
-	h.Del("Content-Encoding")
+	dropHandlerHeaders(rw.Header())
 	rw.WriteHeader(http.StatusInternalServerError)
+}
+
+// dropHandlerHeaders удаляет перед пустым ответом 500 все заголовки, кроме
+// платформенных: X-Request-Id, X-Trace-Id, Access-Control-*, Vary,
+// Connection. Заголовки, выставленные обработчиком до паники (Set-Cookie,
+// Location, Cache-Control, ETag, Content-Type, Content-Length и др.), к ответу
+// об ошибке не относятся: cookie или кеширование ошибки клиенту вредны.
+func dropHandlerHeaders(h http.Header) {
+	for k := range h {
+		switch {
+		case k == requestIDHeader, k == traceIDHeader, k == "Vary", k == "Connection",
+			strings.HasPrefix(k, "Access-Control-"):
+		default:
+			delete(h, k)
+		}
+	}
 }

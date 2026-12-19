@@ -338,3 +338,46 @@ func TestRecoverAfterHijack(t *testing.T) {
 		t.Errorf("access-log status = %v, want 101", a["status"])
 	}
 }
+
+// TestRecoverDropsHandlerHeaders: пустой 500 после паники до заголовков не
+// несёт заголовков обработчика (cookie, редирект, кеш), но сохраняет
+// платформенные: X-Request-Id, X-Trace-Id, CORS, Vary, Connection.
+func TestRecoverDropsHandlerHeaders(t *testing.T) {
+	t.Parallel()
+
+	env := newOtelEnv() // X-Trace-Id ставится только при записываемом спане
+	s, err := New(Config{CORS: CORSConfig{AllowedOrigins: []string{"https://app.example"}}}, append(env.options(), quiet)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := []string{"Set-Cookie", "Location", "Cache-Control", "Etag", "Content-Disposition", "X-Custom"}
+	s.Handle("/p", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		h := w.Header()
+		h.Set("Set-Cookie", "session=secret")
+		h.Set("Location", "/elsewhere")
+		h.Set("Cache-Control", "public, max-age=3600")
+		h.Set("ETag", `"v1"`)
+		h.Set("Content-Disposition", "attachment")
+		h.Set("X-Custom", "1")
+		panic("boom")
+	}))
+	s.draining.Store(true) // звено state ставит Connection: close
+	req := httptest.NewRequest(http.MethodGet, "/p", nil)
+	req.Header.Set("Origin", "https://app.example")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	for _, h := range dropped {
+		if v := rec.Header().Values(h); len(v) != 0 {
+			t.Errorf("%s = %q, want removed", h, v)
+		}
+	}
+	for _, h := range []string{"X-Request-Id", "X-Trace-Id", "Access-Control-Allow-Origin", "Vary", "Connection"} {
+		if rec.Header().Get(h) == "" {
+			t.Errorf("%s missing, want kept", h)
+		}
+	}
+}
