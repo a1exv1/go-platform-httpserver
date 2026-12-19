@@ -1,0 +1,323 @@
+package httpserver
+
+import (
+	"context"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"sync"
+	"testing"
+	"time"
+)
+
+// http2FrameGoAway — тип кадра GOAWAY (RFC 9113, 6.8).
+const http2FrameGoAway = 0x7
+
+// goAwayTap — клиентское соединение, которое разбирает заголовки кадров
+// HTTP/2 от сервера и сообщает о каждом GOAWAY. Сервер не шлёт преамбулу,
+// поэтому поток чтения с первого байта состоит из кадров.
+type goAwayTap struct {
+	net.Conn
+
+	mu   sync.Mutex
+	buf  []byte // необработанный хвост: часть заголовка кадра
+	skip int    // сколько байт полезной нагрузки текущего кадра ещё пропустить
+	code []byte // начало нагрузки GOAWAY: last-stream-id и код ошибки
+	in   bool   // читаем нагрузку GOAWAY
+
+	onGoAway func(code uint32) // вызывается на каждом GOAWAY
+}
+
+func (c *goAwayTap) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.scan(p[:n])
+	return n, err
+}
+
+func (c *goAwayTap) scan(b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for len(b) > 0 {
+		if c.skip > 0 {
+			k := min(c.skip, len(b))
+			if c.in {
+				c.code = append(c.code, b[:min(k, 8-len(c.code))]...)
+				if len(c.code) == 8 {
+					c.in = false
+					code := binary.BigEndian.Uint32(c.code[4:8])
+					c.onGoAway(code)
+				}
+			}
+			c.skip -= k
+			b = b[k:]
+			continue
+		}
+		need := 9 - len(c.buf)
+		k := min(need, len(b))
+		c.buf = append(c.buf, b[:k]...)
+		b = b[k:]
+		if len(c.buf) < 9 {
+			return
+		}
+		length := int(c.buf[0])<<16 | int(c.buf[1])<<8 | int(c.buf[2])
+		c.in = c.buf[3] == http2FrameGoAway && length >= 8
+		c.code = c.code[:0]
+		c.skip = length
+		c.buf = c.buf[:0]
+	}
+}
+
+// h2cTapClient — h2c-клиент, чьи соединения проходят через goAwayTap.
+// Канал получает код ошибки первого GOAWAY на любом соединении клиента.
+func h2cTapClient(t *testing.T) (*http.Client, <-chan uint32) {
+	t.Helper()
+	goAway := make(chan uint32, 1)
+	var once sync.Once
+	var p http.Protocols
+	p.SetUnencryptedHTTP2(true)
+	tr := &http.Transport{
+		Protocols: &p,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &goAwayTap{Conn: conn, onGoAway: func(code uint32) {
+				once.Do(func() { goAway <- code })
+			}}, nil
+		},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr}, goAway
+}
+
+type traced struct {
+	status int
+	reused bool
+	err    error
+}
+
+// tracedGet выполняет GET и сообщает, пошёл ли запрос по уже открытому
+// соединению. Тело ответа читается и закрывается.
+func tracedGet(ctx context.Context, c *http.Client, url string) traced {
+	var reused bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+	})
+	resp, err := get(ctx, c, url)
+	if err != nil {
+		return traced{err: err}
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return traced{status: resp.StatusCode, reused: reused}
+}
+
+// slowServer — сервер с маршрутами /ok и /slow; /slow закрывает entered и
+// ждёт release.
+func slowServer(t *testing.T) (s *Server, base string, entered, release chan struct{}) {
+	t.Helper()
+	entered = make(chan struct{})
+	release = make(chan struct{})
+	s, err := New(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("GET /ok", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	s.Handle("GET /slow", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		_, _ = io.WriteString(w, "done")
+	}))
+	base = startServer(t, s)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	})
+	return s, base, entered, release
+}
+
+func waitGoAway(t *testing.T, goAway <-chan uint32) uint32 {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case code := <-goAway:
+		return code
+	case <-timer.C:
+		t.Fatal("no GOAWAY from server")
+		return 0
+	}
+}
+
+func TestDrainHTTP1(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		drain bool
+		close bool
+	}{
+		{name: "before drain", drain: false, close: false},
+		{name: "after drain", drain: true, close: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, base, _, _ := slowServer(t)
+			if tt.drain {
+				s.Drain()
+			}
+			resp, err := get(t.Context(), newClient(t, false), base+"/ok")
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			// Клиент HTTP/1.1 ставит resp.Close по заголовку Connection: close
+			// и удаляет сам заголовок из resp.Header (net/http shouldClose).
+			if resp.Close != tt.close {
+				t.Errorf("resp.Close = %v, want %v", resp.Close, tt.close)
+			}
+		})
+	}
+}
+
+// TestStateSetsConnectionClose проверяет само звено state: заголовок ставит
+// оно, а не только SetKeepAlivesEnabled. Без заголовка HTTP/2 не шлёт GOAWAY.
+func TestStateSetsConnectionClose(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		draining bool
+		want     string
+	}{
+		{name: "serving", draining: false, want: ""},
+		{name: "draining", draining: true, want: "close"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := New(Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Handle("GET /ok", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			s.draining.Store(tt.draining)
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", http.NoBody))
+			if got := rec.Header().Get("Connection"); got != tt.want {
+				t.Errorf("Connection = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDrainH2CGoAway(t *testing.T) {
+	t.Parallel()
+
+	s, base, entered, release := slowServer(t)
+	client, goAway := h2cTapClient(t)
+
+	ac := make(chan traced, 1)
+	go func() { ac <- tracedGet(context.Background(), client, base+"/slow") }()
+	<-entered
+
+	s.Drain()
+
+	// B идёт по тому же соединению, что и висящий A, и получает ответ.
+	if b := tracedGet(t.Context(), client, base+"/ok"); b.err != nil || b.status != http.StatusOK || !b.reused {
+		t.Fatalf("B = %d reused=%v err=%v; want 200 on the same connection", b.status, b.reused, b.err)
+	}
+	// GOAWAY приходит, пока A ещё активен: его вызывает Connection: close,
+	// а не простой соединения после SetKeepAlivesEnabled(false).
+	if code := waitGoAway(t, goAway); code != 0 {
+		t.Errorf("GOAWAY code = %d, want NO_ERROR (0)", code)
+	}
+
+	close(release)
+	if a := <-ac; a.err != nil || a.status != http.StatusOK {
+		t.Fatalf("A = %d err=%v; want 200", a.status, a.err)
+	}
+
+	// После GOAWAY клиент открывает новое соединение.
+	if c := tracedGet(t.Context(), client, base+"/ok"); c.err != nil || c.status != http.StatusOK || c.reused {
+		t.Fatalf("C = %d reused=%v err=%v; want 200 on a new connection", c.status, c.reused, c.err)
+	}
+}
+
+func TestDrainDuringStop(t *testing.T) {
+	t.Parallel()
+
+	s, base, entered, release := slowServer(t)
+	client, _ := h2cTapClient(t)
+
+	ac := make(chan traced, 1)
+	go func() { ac <- tracedGet(context.Background(), client, base+"/slow") }()
+	<-entered
+
+	s.Drain()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stopc := make(chan error, 1)
+	go func() { stopc <- s.Stop(ctx) }()
+	<-s.stopping
+
+	// B гонится с GOAWAY от Drain и Shutdown: допустим и ответ, и отказ.
+	// Важно, что он не ломает активный поток A.
+	if b := tracedGet(t.Context(), client, base+"/ok"); b.err != nil {
+		t.Logf("B refused during stop: %v", b.err)
+	} else if b.status != http.StatusOK {
+		t.Errorf("B status = %d, want 200 or an error", b.status)
+	}
+
+	close(release)
+	if a := <-ac; a.err != nil || a.status != http.StatusOK {
+		t.Fatalf("A = %d err=%v; want 200", a.status, a.err)
+	}
+	if err := <-stopc; err != nil {
+		t.Fatalf("Stop = %v, want nil", err)
+	}
+}
+
+func TestDrainIdempotentAndSafe(t *testing.T) {
+	t.Parallel()
+
+	s, err := New(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Drain() // до Start: без эффекта
+	if s.draining.Load() {
+		t.Fatal("Drain before Start set the draining flag")
+	}
+
+	startServer(t, s)
+	if s.draining.Load() {
+		t.Fatal("server started in draining state")
+	}
+	s.Drain()
+	s.Drain()
+	if !s.draining.Load() {
+		t.Fatal("Drain after Start did not set the draining flag")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	s.Drain() // после Stop: без эффекта и без паники
+}

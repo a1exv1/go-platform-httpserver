@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,9 @@ type Server struct {
 	// baseCtx — родитель контекстов запросов; cancelBase отменяет его в Stop.
 	baseCtx    context.Context //nolint:containedctx // BaseContext http.Server живёт дольше Start
 	cancelBase context.CancelFunc
+
+	// draining — был Drain: звено state ставит в ответы Connection: close.
+	draining atomic.Bool
 
 	stopping  chan struct{} // закрывается в начале Stop
 	serveDone chan struct{} // закрывается, когда горутина Serve вышла
@@ -62,7 +66,7 @@ func New(cfg Config, opts ...Option) (*Server, error) {
 
 func newServer(cfg Config, o options) *Server {
 	baseCtx, cancel := context.WithCancel(context.Background())
-	return &Server{
+	s := &Server{
 		cfg:        cfg,
 		opts:       o,
 		mux:        http.NewServeMux(),
@@ -73,6 +77,19 @@ func newServer(cfg Config, o options) *Server {
 		serveDone:  make(chan struct{}),
 		failed:     make(chan error, 1),
 	}
+	s.chain = []func(http.Handler) http.Handler{s.state}
+	return s
+}
+
+// state — внешнее звено цепочки. После Drain ставит в ответ Connection: close:
+// HTTP/1 закрывает соединение после ответа, HTTP/2 шлёт GOAWAY.
+func (s *Server) state(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.draining.Load() {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Handle регистрирует обработчик на внутреннем http.ServeMux (шаблоны
