@@ -1,9 +1,13 @@
 package httpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,7 +105,22 @@ func TestHTTPServerSettings(t *testing.T) {
 			want: settings{
 				Addr:              "127.0.0.1:0",
 				ReadHeaderTimeout: 5 * time.Second,
+				IdleTimeout:       -1, // не 0: ноль net/http заменил бы на ReadTimeout
 				MaxHeaderBytes:    4096,
+			},
+		},
+		{
+			// Только IdleTimeout < 0 при умолчании ReadTimeout: таймаута
+			// простоя нет, а не 30s от ReadTimeout.
+			name: "negative idle only",
+			cfg:  Config{IdleTimeout: -1},
+			want: settings{
+				Addr:              ":8080",
+				ReadHeaderTimeout: 5 * time.Second,
+				ReadTimeout:       30 * time.Second,
+				WriteTimeout:      60 * time.Second,
+				IdleTimeout:       -1,
+				MaxHeaderBytes:    1 << 20,
 			},
 		},
 	}
@@ -185,5 +204,52 @@ func TestBaseContextCanceledByStopOnly(t *testing.T) {
 	}
 	if s.baseCtx.Err() == nil {
 		t.Error("BaseContext not canceled after Stop")
+	}
+}
+
+// TestIdleTimeoutNegativeKeepsConnection — поведение: при IdleTimeout < 0 и
+// коротком ReadTimeout простаивающее соединение HTTP/1 не закрывается по
+// ReadTimeout (запасной вариант net/http для IdleTimeout == 0).
+func TestIdleTimeoutNegativeKeepsConnection(t *testing.T) {
+	t.Parallel()
+
+	const readTimeout = 50 * time.Millisecond
+	s, err := New(Config{Addr: "127.0.0.1:0", ReadTimeout: readTimeout, IdleTimeout: -1}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("GET /ok", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	startServer(t, s)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	})
+
+	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", s.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	// Ждём втрое дольше ReadTimeout: сервер не должен закрыть соединение,
+	// поэтому чтение кончается нашим дедлайном, а не EOF.
+	if err := conn.SetReadDeadline(time.Now().Add(6 * readTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = br.ReadByte()
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("idle read = %v, want client deadline timeout (server must keep the connection)", err)
 	}
 }

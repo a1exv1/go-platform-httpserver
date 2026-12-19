@@ -83,7 +83,7 @@ func run(ctx context.Context) (err error) {
 | `HTTP_READ_HEADER_TIMEOUT` | `DEBUG_READ_HEADER_TIMEOUT` | `ReadHeaderTimeout` | `5s` | < 0 — ошибка: выключить нельзя (slowloris) |
 | `HTTP_READ_TIMEOUT` | `DEBUG_READ_TIMEOUT` | `ReadTimeout` | `30s` | < 0 — выключен |
 | `HTTP_WRITE_TIMEOUT` | `DEBUG_WRITE_TIMEOUT` | `WriteTimeout` | `60s` | < 0 — выключен |
-| `HTTP_IDLE_TIMEOUT` | `DEBUG_IDLE_TIMEOUT` | `IdleTimeout` | `120s` | < 0 — выключен |
+| `HTTP_IDLE_TIMEOUT` | `DEBUG_IDLE_TIMEOUT` | `IdleTimeout` | `120s` | < 0 — выключен: простаивающие соединения HTTP/1 и HTTP/2 не закрываются по таймауту (не `ReadTimeout`, как у `net/http` при нуле) |
 | `HTTP_MAX_HEADER_BYTES` | `DEBUG_MAX_HEADER_BYTES` | `MaxHeaderBytes` | 1 MiB | < 0 — ошибка |
 | `HTTP_IGNORE_REMOTE_CONTEXT` | — | `IgnoreRemoteContext` | `false` | — |
 | `HTTP_CORS_ALLOWED_ORIGINS` | — | `CORS.AllowedOrigins` | пусто — CORS выключен | `scheme://host[:port]` или `*`; `*` вместе с `ALLOW_CREDENTIALS` — ошибка |

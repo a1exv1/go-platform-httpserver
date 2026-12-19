@@ -184,7 +184,10 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 // newHTTPServer собирает http.Server из конфига: HTTP/1.1 и h2c на одном
-// порту, отрицательные таймауты — 0 (выключено).
+// порту. Отрицательные ReadTimeout и WriteTimeout становятся 0: для net/http
+// это «без таймаута». IdleTimeout передаётся как есть: 0 net/http заменил бы
+// на ReadTimeout, а отрицательное значение и в HTTP/1, и в HTTP/2 означает
+// «без таймаута простоя».
 func (s *Server) newHTTPServer() *http.Server {
 	var p http.Protocols
 	p.SetHTTP1(true)
@@ -196,7 +199,7 @@ func (s *Server) newHTTPServer() *http.Server {
 		ReadHeaderTimeout: nonNegative(s.cfg.ReadHeaderTimeout),
 		ReadTimeout:       nonNegative(s.cfg.ReadTimeout),
 		WriteTimeout:      nonNegative(s.cfg.WriteTimeout),
-		IdleTimeout:       nonNegative(s.cfg.IdleTimeout),
+		IdleTimeout:       s.cfg.IdleTimeout, // после withDefaults не 0
 		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
 		BaseContext:       func(net.Listener) context.Context { return s.baseCtx },
 		ErrorLog:          slog.NewLogLogger(s.opts.logger.Handler(), slog.LevelWarn),

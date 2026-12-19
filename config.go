@@ -25,12 +25,18 @@ const (
 // Config — настройки публичного и debug-сервера. Нулевое значение поля —
 // умолчание, его подставляет конструктор; отрицательная длительность —
 // «выключено».
+//
+// IdleTimeout — сколько держать простаивающее keep-alive соединение HTTP/1 и
+// соединение HTTP/2 без потоков. 0 — умолчание 120s, никогда не ReadTimeout
+// (так net/http трактует нулевой http.Server.IdleTimeout). < 0 — таймаута
+// простоя нет ни в HTTP/1, ни в HTTP/2: такое соединение закрывают клиент,
+// балансировщик или Stop.
 type Config struct {
 	Addr              string        `env:"ADDR"`                // New: ":8080", NewDebug: ":8081"
 	ReadHeaderTimeout time.Duration `env:"READ_HEADER_TIMEOUT"` // 5s; выключить нельзя (slowloris)
 	ReadTimeout       time.Duration `env:"READ_TIMEOUT"`        // 30s
 	WriteTimeout      time.Duration `env:"WRITE_TIMEOUT"`       // 60s
-	IdleTimeout       time.Duration `env:"IDLE_TIMEOUT"`        // 120s
+	IdleTimeout       time.Duration `env:"IDLE_TIMEOUT"`        // 120s; см. выше
 	MaxHeaderBytes    int           `env:"MAX_HEADER_BYTES"`    // 1 MiB (http.DefaultMaxHeaderBytes)
 
 	// IgnoreRemoteContext — сервис на границе сети: входящему контексту не доверять.
