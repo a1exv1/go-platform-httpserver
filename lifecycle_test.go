@@ -129,6 +129,53 @@ func TestStartBusyPort(t *testing.T) {
 	}
 }
 
+// TestStartCanceledContext: ctx уже отменён или истёк — Start не открывает
+// порт и возвращает ctx.Err() в цепочке (контракт lifecycle.Component). Сервер
+// не считается запущенным: Start с живым ctx затем проходит.
+func TestStartCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelExpired()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name string
+		ctx  context.Context //nolint:containedctx // таблица контекстов
+		want error
+	}{
+		{name: "canceled", ctx: canceled, want: context.Canceled},
+		{name: "deadline exceeded", ctx: expired, want: context.DeadlineExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := New(testConfig(), quiet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listened := false
+			listen := s.listen
+			s.listen = func(ctx context.Context, network, addr string) (net.Listener, error) {
+				listened = true
+				return listen(ctx, network, addr)
+			}
+			if err := s.Start(tt.ctx); !errors.Is(err, tt.want) {
+				t.Fatalf("Start = %v, want %v", err, tt.want)
+			}
+			if listened || s.Addr() != nil {
+				t.Fatalf("Start with done ctx opened a port (listened=%v, Addr=%v)", listened, s.Addr())
+			}
+			startServer(t, s)
+			if err := s.Stop(t.Context()); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+		})
+	}
+}
+
 func TestStartTwice(t *testing.T) {
 	t.Parallel()
 
