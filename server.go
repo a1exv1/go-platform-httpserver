@@ -26,6 +26,10 @@ type Server struct {
 	handlerOnce sync.Once
 	handlerVal  http.Handler
 
+	// chainHook — тестовый хук: вызывается при входе запроса в каждое звено
+	// цепочки; в рабочем коде nil.
+	chainHook func(name string)
+
 	// listen открывает слушающий сокет; тесты пакета подменяют его.
 	listen func(ctx context.Context, network, addr string) (net.Listener, error)
 
@@ -91,16 +95,46 @@ func (s *Server) Handle(pattern string, h http.Handler) {
 }
 
 // buildChain собирает цепочку в порядке спецификации, снаружи внутрь: state,
-// telemetry, request-id, access-log, recover, затем WithMiddleware, последним
-// mux. Звено cors (следующая задача) встаёт на своё место явно.
+// telemetry, request-id, access-log, recover, cors (если включён), затем
+// WithMiddleware, последним mux.
 func (s *Server) buildChain() http.Handler {
-	links := []func(http.Handler) http.Handler{s.state, s.telemetry, s.requestID, s.accessLog, s.recoverer}
-	links = append(links, s.opts.middleware...)
+	links := []namedLink{
+		{"state", s.state},
+		{"telemetry", s.telemetry},
+		{"request-id", s.requestID},
+		{"access-log", s.accessLog},
+		{"recover", s.recoverer},
+		{"cors", s.cors},
+	}
+	for _, m := range s.opts.middleware {
+		links = append(links, namedLink{"user", m})
+	}
 	var h http.Handler = s.mux
 	for i := len(links) - 1; i >= 0; i-- {
-		h = links[i](h)
+		link := links[i].wrap
+		if s.chainHook != nil {
+			link = hookLink(links[i].name, link, s.chainHook)
+		}
+		h = link(h)
 	}
 	return h
+}
+
+// namedLink — звено цепочки с именем для тестового хука порядка.
+type namedLink struct {
+	name string
+	wrap func(http.Handler) http.Handler
+}
+
+// hookLink оборачивает звено: перед ним на каждом запросе вызывается hook(name).
+func hookLink(name string, link func(http.Handler) http.Handler, hook func(string)) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		inner := link(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hook(name)
+			inner.ServeHTTP(w, r)
+		})
+	}
 }
 
 // Handler возвращает всю цепочку обработки вместе с mux: для httptest.

@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -16,6 +17,10 @@ type Option func(*options)
 type options struct {
 	logger     *slog.Logger
 	middleware []func(http.Handler) http.Handler
+
+	// Заголовки CORS от адаптеров протоколов (WithCORSHeaders).
+	corsAllowed []string
+	corsExposed []string
 
 	// nil — глобальный провайдер или пропагатор OTel; его берут при сборке
 	// цепочки (первый Handler или Start), а не в New.
@@ -51,6 +56,29 @@ func WithMiddleware(mw ...func(http.Handler) http.Handler) Option {
 	}
 	return func(o *options) {
 		o.middleware = append(o.middleware, mw...)
+	}
+}
+
+// WithCORSHeaders добавляет заголовки протокола RPC к CORS: allowed — в
+// Access-Control-Allow-Headers, exposed — в Access-Control-Expose-Headers.
+// Ядро не знает заголовков конкретных протоколов: их отдаёт адаптер, сервис
+// передаёт опцией. Повторные вызовы дописывают. Действует только при
+// непустом Config.CORS.AllowedOrigins. Элемент, не являющийся токеном
+// HTTP, — паника.
+func WithCORSHeaders(allowed, exposed []string) Option {
+	for _, v := range allowed {
+		if !validToken(v) {
+			panic(fmt.Sprintf("httpserver: WithCORSHeaders: %q is not a valid HTTP token", v))
+		}
+	}
+	for _, v := range exposed {
+		if !validToken(v) {
+			panic(fmt.Sprintf("httpserver: WithCORSHeaders: %q is not a valid HTTP token", v))
+		}
+	}
+	return func(o *options) {
+		o.corsAllowed = append(o.corsAllowed, allowed...)
+		o.corsExposed = append(o.corsExposed, exposed...)
 	}
 }
 
