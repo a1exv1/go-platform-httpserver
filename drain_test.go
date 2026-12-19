@@ -3,12 +3,15 @@ package httpserver
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -117,11 +120,14 @@ func tracedGet(ctx context.Context, c *http.Client, url string) traced {
 }
 
 // slowServer — сервер с маршрутами /ok и /slow; /slow закрывает entered и
-// ждёт release.
-func slowServer(t *testing.T) (s *Server, base string, entered, release chan struct{}) {
+// ждёт release. release можно звать много раз; Cleanup зовёт его до Stop,
+// чтобы упавший тест не оставил обработчик висеть.
+func slowServer(t *testing.T) (s *Server, base string, entered <-chan struct{}, release func()) {
 	t.Helper()
-	entered = make(chan struct{})
-	release = make(chan struct{})
+	enteredc := make(chan struct{})
+	releasec := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(releasec) }) }
 	s, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -130,8 +136,8 @@ func slowServer(t *testing.T) (s *Server, base string, entered, release chan str
 		_, _ = io.WriteString(w, "ok")
 	}))
 	s.Handle("GET /slow", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(entered)
-		<-release
+		close(enteredc)
+		<-releasec
 		_, _ = io.WriteString(w, "done")
 	}))
 	base = startServer(t, s)
@@ -140,7 +146,32 @@ func slowServer(t *testing.T) (s *Server, base string, entered, release chan str
 		defer cancel()
 		_ = s.Stop(ctx)
 	})
-	return s, base, entered, release
+	t.Cleanup(release) // Cleanup идут в обратном порядке: release раньше Stop
+	return s, base, enteredc, release
+}
+
+// waitEntered ждёт входа запроса в /slow, но не дольше 5 s.
+func waitEntered(t *testing.T, entered <-chan struct{}) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-entered:
+	case <-timer.C:
+		t.Fatal("request did not reach /slow")
+	}
+}
+
+// refusedDuringStop — ошибки запроса, допустимые во время Stop:
+//   - ECONNREFUSED: клиент получил GOAWAY, повторил GET на новом соединении,
+//     а слушатель уже закрыт Shutdown;
+//   - ECONNRESET: соединение закрыто, пока клиент открывал поток;
+//   - REFUSED_STREAM: сервер отверг поток после GOAWAY (тип ошибки http2
+//     не экспортирован, поэтому сверяется текст).
+func refusedDuringStop(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		strings.Contains(err.Error(), "REFUSED_STREAM")
 }
 
 func waitGoAway(t *testing.T, goAway <-chan uint32) uint32 {
@@ -233,7 +264,7 @@ func TestDrainH2CGoAway(t *testing.T) {
 
 	ac := make(chan traced, 1)
 	go func() { ac <- tracedGet(context.Background(), client, base+"/slow") }()
-	<-entered
+	waitEntered(t, entered)
 
 	s.Drain()
 
@@ -247,7 +278,7 @@ func TestDrainH2CGoAway(t *testing.T) {
 		t.Errorf("GOAWAY code = %d, want NO_ERROR (0)", code)
 	}
 
-	close(release)
+	release()
 	if a := <-ac; a.err != nil || a.status != http.StatusOK {
 		t.Fatalf("A = %d err=%v; want 200", a.status, a.err)
 	}
@@ -266,7 +297,7 @@ func TestDrainDuringStop(t *testing.T) {
 
 	ac := make(chan traced, 1)
 	go func() { ac <- tracedGet(context.Background(), client, base+"/slow") }()
-	<-entered
+	waitEntered(t, entered)
 
 	s.Drain()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -275,15 +306,18 @@ func TestDrainDuringStop(t *testing.T) {
 	go func() { stopc <- s.Stop(ctx) }()
 	<-s.stopping
 
-	// B гонится с GOAWAY от Drain и Shutdown: допустим и ответ, и отказ.
-	// Важно, что он не ломает активный поток A.
-	if b := tracedGet(t.Context(), client, base+"/ok"); b.err != nil {
-		t.Logf("B refused during stop: %v", b.err)
-	} else if b.status != http.StatusOK {
-		t.Errorf("B status = %d, want 200 or an error", b.status)
+	// B гонится с GOAWAY от Drain и Shutdown: допустим ответ 200 или отказ
+	// из refusedDuringStop. Важно, что он не ломает активный поток A.
+	b := tracedGet(t.Context(), client, base+"/ok")
+	t.Logf("B: status=%d reused=%v err=%v", b.status, b.reused, b.err)
+	switch {
+	case b.err != nil && !refusedDuringStop(b.err):
+		t.Errorf("B error = %v, want 200 or a refusal", b.err)
+	case b.err == nil && b.status != http.StatusOK:
+		t.Errorf("B status = %d, want 200 or a refusal", b.status)
 	}
 
-	close(release)
+	release()
 	if a := <-ac; a.err != nil || a.status != http.StatusOK {
 		t.Fatalf("A = %d err=%v; want 200", a.status, a.err)
 	}
@@ -320,4 +354,46 @@ func TestDrainIdempotentAndSafe(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 	s.Drain() // после Stop: без эффекта и без паники
+}
+
+func TestDrainAfterStop(t *testing.T) {
+	t.Parallel()
+
+	s, err := New(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startServer(t, s)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	s.Drain()
+	if s.draining.Load() {
+		t.Fatal("Drain after Stop set the draining flag")
+	}
+}
+
+// TestDrainConcurrentWithStop — гонка Drain и Stop под -race: без паники,
+// Stop успешен.
+func TestDrainConcurrentWithStop(t *testing.T) {
+	t.Parallel()
+
+	s, err := New(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startServer(t, s)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	stopc := make(chan error, 1)
+	wg.Go(s.Drain)
+	wg.Go(func() { stopc <- s.Stop(ctx) })
+	wg.Wait()
+	if err := <-stopc; err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
 }
