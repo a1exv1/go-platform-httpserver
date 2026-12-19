@@ -206,3 +206,28 @@ func TestDebugDrainNoop(t *testing.T) {
 		t.Error("Drain affected debug server: Connection: close")
 	}
 }
+
+// Импорт net/http/pprof регистрирует обработчики на http.DefaultServeMux.
+// Публичный сервер обслуживает только свой mux: pprof через него недоступен.
+func TestPublicServerDoesNotServeDefaultServeMux(t *testing.T) {
+	t.Parallel()
+
+	const path = "/debug/pprof/"
+	if _, pattern := http.DefaultServeMux.Handler(httptest.NewRequest(http.MethodGet, path, http.NoBody)); pattern == "" {
+		t.Fatalf("DefaultServeMux has no %s: test precondition (net/http/pprof import) broken", path)
+	}
+
+	s, err := New(testConfig(), quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := startServer(t, s)
+	resp, err := get(t.Context(), newClient(t, false), base+path)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("public GET %s = %d, want 404", path, resp.StatusCode)
+	}
+}
