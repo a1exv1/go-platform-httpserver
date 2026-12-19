@@ -87,7 +87,12 @@ func (s *Server) state(next http.Handler) http.Handler {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
 		}
-		_, pattern := s.mux.Handler(r)
+		// Для CONNECT ServeMux.Handler возвращает путь запроса, а не шаблон:
+		// маршрут пустой, иначе http.route получит неограниченную кардинальность.
+		var pattern string
+		if r.Method != http.MethodConnect {
+			_, pattern = s.mux.Handler(r)
+		}
 		st := &requestState{
 			route:    routeOf(pattern),
 			stopping: s.stopping,

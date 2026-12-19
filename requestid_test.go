@@ -35,8 +35,9 @@ func TestRequestID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.Handle("/", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			s.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				inCtx = RequestID(r.Context())
+				_, _ = w.Write([]byte("body"))
 			}))
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			if tt.in != "" {
@@ -45,7 +46,7 @@ func TestRequestID(t *testing.T) {
 			rec := httptest.NewRecorder()
 			s.Handler().ServeHTTP(rec, req)
 
-			got := rec.Header().Get("X-Request-Id")
+			got := rec.Result().Header.Get("X-Request-Id")
 			if got != inCtx {
 				t.Errorf("header %q != ctx %q", got, inCtx)
 			}

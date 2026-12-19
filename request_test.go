@@ -136,6 +136,9 @@ func TestWithMiddlewareOrder(t *testing.T) {
 		return func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				got = append(got, name)
+				if RequestID(r.Context()) == "" {
+					t.Errorf("middleware %s: empty RequestID", name)
+				}
 				next.ServeHTTP(w, r)
 			})
 		}
@@ -148,5 +151,28 @@ func TestWithMiddlewareOrder(t *testing.T) {
 	s.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	if want := "a b c mux"; strings.Join(got, " ") != want {
 		t.Errorf("order = %v, want %s", got, want)
+	}
+}
+
+func TestRouteEmptyForConnect(t *testing.T) {
+	t.Parallel()
+
+	var route string
+	mark := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			route = stateFrom(r.Context()).route
+			next.ServeHTTP(w, r)
+		})
+	}
+	s, err := New(Config{}, WithMiddleware(mark))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/a/{id}/", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	req := httptest.NewRequest(http.MethodConnect, "/a/123", nil)
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	if route != "" {
+		t.Errorf("CONNECT route = %q, want empty", route)
 	}
 }
