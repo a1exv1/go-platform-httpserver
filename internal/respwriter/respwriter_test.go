@@ -3,6 +3,7 @@ package respwriter_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -244,6 +245,9 @@ type codesWriter struct {
 func (w *codesWriter) Header() http.Header         { return w.h }
 func (w *codesWriter) Write(b []byte) (int, error) { return len(b), nil }
 func (w *codesWriter) WriteHeader(code int)        { w.codes = append(w.codes, code) }
+func (w *codesWriter) Flush()                      {}
+
+func (w *codesWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return nil, nil, nil }
 
 // superfluousCall — один вызов обработчика лишнего WriteHeader.
 type superfluousCall struct {
@@ -263,8 +267,9 @@ func TestWriterSuperfluousWriteHeader(t *testing.T) {
 	tests := []struct {
 		name      string
 		do        func(w http.ResponseWriter) string // возвращает ожидаемое место вызова
-		wantCodes []int
-		wantCalls []superfluousCall // caller сравнивается с результатом do
+		noHandler bool                               // OnSuperfluous не задан
+		wantCodes []int                              // коды, дошедшие до исходного ResponseWriter
+		wantCalls []superfluousCall                  // caller сравнивается с результатом do
 	}{
 		{
 			name: "second WriteHeader not forwarded",
@@ -285,7 +290,44 @@ func TestWriterSuperfluousWriteHeader(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return at
 			},
+			wantCodes: []int{},
 			wantCalls: []superfluousCall{{code: http.StatusNotFound, sent: http.StatusOK}},
+		},
+		{
+			name: "after Flush",
+			do: func(w http.ResponseWriter) string {
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					panic(err)
+				}
+				at := nextLine()
+				w.WriteHeader(http.StatusNotFound)
+				return at
+			},
+			wantCodes: []int{},
+			wantCalls: []superfluousCall{{code: http.StatusNotFound, sent: http.StatusOK}},
+		},
+		{
+			name: "after Hijack",
+			do: func(w http.ResponseWriter) string {
+				if _, _, err := http.NewResponseController(w).Hijack(); err != nil {
+					panic(err)
+				}
+				at := nextLine()
+				w.WriteHeader(http.StatusInternalServerError)
+				return at
+			},
+			wantCodes: []int{},
+			wantCalls: []superfluousCall{{code: http.StatusInternalServerError, sent: http.StatusSwitchingProtocols}},
+		},
+		{
+			name: "without OnSuperfluous passed through",
+			do: func(w http.ResponseWriter) string {
+				w.WriteHeader(http.StatusAccepted)
+				w.WriteHeader(http.StatusInternalServerError)
+				return ""
+			},
+			noHandler: true,
+			wantCodes: []int{http.StatusAccepted, http.StatusInternalServerError},
 		},
 		{
 			name: "net/http frames skipped",
@@ -327,12 +369,19 @@ func TestWriterSuperfluousWriteHeader(t *testing.T) {
 			inner := &codesWriter{h: http.Header{}}
 			w := respwriter.Wrap(inner)
 			var calls []superfluousCall
-			w.OnSuperfluous(func(code, sent int, caller string) {
-				calls = append(calls, superfluousCall{code: code, sent: sent, caller: caller})
-			})
+			type ctxKey struct{}
+			ctx := context.WithValue(context.Background(), ctxKey{}, "req")
+			if !tt.noHandler {
+				w.OnSuperfluous(ctx, func(got context.Context, code, sent int, caller string) {
+					if got.Value(ctxKey{}) != "req" {
+						t.Errorf("handler ctx = %v, want the ctx passed to OnSuperfluous", got)
+					}
+					calls = append(calls, superfluousCall{code: code, sent: sent, caller: caller})
+				})
+			}
 			at := tt.do(w)
 
-			if tt.wantCodes != nil && !slices.Equal(inner.codes, tt.wantCodes) {
+			if !slices.Equal(inner.codes, tt.wantCodes) {
 				t.Errorf("forwarded codes = %v, want %v", inner.codes, tt.wantCodes)
 			}
 			if len(calls) != len(tt.wantCalls) {

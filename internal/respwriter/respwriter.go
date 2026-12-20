@@ -6,6 +6,7 @@ package respwriter
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -28,7 +29,10 @@ type Writer struct {
 	status      int
 	written     int64
 	wroteHeader bool
-	superfluous func(code, sent int, caller string)
+	// superfluous и superfluousCtx — обработчик лишнего WriteHeader и
+	// контекст запроса для него (OnSuperfluous).
+	superfluous    func(ctx context.Context, code, sent int, caller string)
+	superfluousCtx context.Context //nolint:containedctx // ctx нужен обработчику при лишнем WriteHeader позже, внутри обработчика запроса
 }
 
 // Wrap оборачивает w.
@@ -52,7 +56,7 @@ func (w *Writer) Header() http.Header {
 // код, который ошибся. Без OnSuperfluous вызов передаётся как есть.
 func (w *Writer) WriteHeader(code int) {
 	if w.wroteHeader && w.superfluous != nil {
-		w.superfluous(code, w.status, callerOutside())
+		w.superfluous(w.superfluousCtx, code, w.status, callerOutside())
 		return
 	}
 	if !w.wroteHeader && (code < 100 || code > 199 || code == http.StatusSwitchingProtocols) {
@@ -62,11 +66,14 @@ func (w *Writer) WriteHeader(code int) {
 	w.w.WriteHeader(code)
 }
 
-// OnSuperfluous задаёт обработчик лишнего WriteHeader: code — статус лишнего
-// вызова, sent — уже отправленный, caller — «функция (файл:строка)» первого
-// кадра вне net/http и этого пакета. Не безопасен для одновременного вызова с
+// OnSuperfluous задаёт обработчик лишнего WriteHeader и контекст запроса,
+// который он получит: code — статус лишнего вызова, sent — уже отправленный,
+// caller — «функция (файл:строка)» первого кадра вне net/http и этого пакета.
+// Контекст хранится отдельно, чтобы f можно было создать один раз, а не
+// замыканием на каждый запрос. Не безопасен для одновременного вызова с
 // WriteHeader.
-func (w *Writer) OnSuperfluous(f func(code, sent int, caller string)) {
+func (w *Writer) OnSuperfluous(ctx context.Context, f func(ctx context.Context, code, sent int, caller string)) {
+	w.superfluousCtx = ctx
 	w.superfluous = f
 }
 

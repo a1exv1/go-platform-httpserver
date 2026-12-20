@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,19 +35,14 @@ const (
 //
 // Обёртку ResponseWriter создаёт telemetry; без неё (debug-сервер) recover
 // оборачивает сам. Здесь же обёртке задаётся запись о лишнем WriteHeader:
-// recover есть в обеих цепочках и стоит после request-id, поэтому запись
-// несёт request_id и trace_id.
+// recover есть в обеих цепочках. В публичной он стоит после request-id и
+// telemetry, поэтому запись несёт request_id и trace_id; в debug-сервере этих
+// звеньев нет, и запись идёт без них.
 func (s *Server) recoverer(next http.Handler) http.Handler {
+	report := s.reportSuperfluous // одно значение метода на звено, не на запрос
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rw := wrapResponse(w)
-		ctx := r.Context()
-		rw.OnSuperfluous(func(code, sent int, caller string) {
-			s.opts.logger.LogAttrs(ctx, slog.LevelWarn, superfluousMessage,
-				slog.Int("status", code),
-				slog.Int("sent_status", sent),
-				slog.String("caller", caller),
-			)
-		})
+		rw.OnSuperfluous(r.Context(), report)
 		defer func() {
 			v := recover()
 			if v == nil {
@@ -56,6 +52,15 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(rw, r)
 	})
+}
+
+// reportSuperfluous пишет запись Warn о лишнем WriteHeader (см. recoverer).
+func (s *Server) reportSuperfluous(ctx context.Context, code, sent int, caller string) {
+	s.opts.logger.LogAttrs(ctx, slog.LevelWarn, superfluousMessage,
+		slog.Int("status", code),
+		slog.Int("sent_status", sent),
+		slog.String("caller", caller),
+	)
 }
 
 func (s *Server) handlePanic(rw *respwriter.Writer, r *http.Request, v any) {
