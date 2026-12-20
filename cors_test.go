@@ -326,3 +326,97 @@ func TestChainTraceIDInAccessLog(t *testing.T) {
 		t.Errorf("access-log trace_id = %v, want %q", got, want)
 	}
 }
+
+// TestCORSMultipleOrigins — несколько заголовков Origin (браузер так не
+// шлёт): решает первое значение, как r.Header.Get; Allow-Origin — ровно один
+// источник, а не склейка значений.
+func TestCORSMultipleOrigins(t *testing.T) {
+	t.Parallel()
+
+	const evil = "https://evil.example.com"
+	tests := []struct {
+		name    string
+		origins []string
+		want    string // Allow-Origin; пусто — заголовков CORS нет
+	}{
+		{name: "allowed first", origins: []string{corsOrigin, evil}, want: corsOrigin},
+		{name: "foreign first", origins: []string{evil, corsOrigin}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, _ := corsServer(t, Config{CORS: CORSConfig{AllowedOrigins: []string{corsOrigin}}})
+			r := httptest.NewRequest(http.MethodGet, "/x", http.NoBody)
+			r.Header["Origin"] = tt.origins
+			rec := serve(h, r)
+			if tt.want == "" {
+				noCORSHeaders(t, rec)
+				return
+			}
+			if got := rec.Header().Values("Access-Control-Allow-Origin"); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("Allow-Origin = %q, want [%q]", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCORSPreflightMethodNotAllowed — preflight с методом вне списка: ответ
+// всё равно 204 с политикой (Allow-Methods без запрошенного метода), решает
+// браузер; обработчик не вызывается.
+func TestCORSPreflightMethodNotAllowed(t *testing.T) {
+	t.Parallel()
+
+	h, calls := corsServer(t, Config{CORS: CORSConfig{AllowedOrigins: []string{corsOrigin}}})
+	r := preflight(corsOrigin)
+	r.Header.Set("Access-Control-Request-Method", http.MethodDelete)
+	rec := serve(h, r)
+
+	if rec.Code != http.StatusNoContent || *calls != 0 {
+		t.Fatalf("status = %d, calls = %d; want 204 and no handler call", rec.Code, *calls)
+	}
+	if got, want := rec.Header().Get("Access-Control-Allow-Methods"), "GET, HEAD, POST"; got != want {
+		t.Errorf("Allow-Methods = %q, want %q", got, want)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != corsOrigin {
+		t.Errorf("Allow-Origin = %q, want %q", got, corsOrigin)
+	}
+}
+
+// TestCORSOriginNull — Origin "null" (sandbox, file://, редиректы) — чужой
+// источник при списке; при "*" — Allow-Origin "*", без эха "null".
+func TestCORSOriginNull(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		origins []string
+		want    string
+	}{
+		{name: "list", origins: []string{corsOrigin}},
+		{name: "wildcard", origins: []string{"*"}, want: "*"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, calls := corsServer(t, Config{CORS: CORSConfig{AllowedOrigins: tt.origins}})
+			for _, r := range []*http.Request{preflight("null"), httptest.NewRequest(http.MethodGet, "/x", http.NoBody)} {
+				r.Header.Set("Origin", "null")
+				rec := serve(h, r)
+				if tt.want == "" {
+					noCORSHeaders(t, rec)
+					continue
+				}
+				if got := rec.Header().Get("Access-Control-Allow-Origin"); got != tt.want {
+					t.Errorf("%s: Allow-Origin = %q, want %q", r.Method, got, tt.want)
+				}
+			}
+			// Preflight дошёл до mux (405): вызов middleware; GET — middleware
+			// и обработчик.
+			if tt.want == "" && *calls != 3 {
+				t.Errorf("calls = %d, want 3 (preflight and GET passed on)", *calls)
+			}
+		})
+	}
+}

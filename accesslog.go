@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -18,7 +19,8 @@ const accessLogMessage = "http request"
 // только если заданы в Outcome; client_request_id — только если задан.
 // request_id и trace_id добавляет из ctx логгер logx (см. WithLogger). Тела
 // и заголовки не пишутся. path и user_agent приходят от клиента: длиннее
-// maxFieldBytes (512 байт) они обрезаются по границе руны с пометкой "…".
+// maxFieldBytes (512 байт) они обрезаются по границе руны с пометкой "…";
+// байты не UTF-8 заменяются на U+FFFD (см. truncateField).
 //
 // status — отправленный HTTP-статус; 200, если обработчик ничего не записал и
 // вернулся; 0 (уровень Warn), если ответ оборвался паникой до заголовков.
@@ -125,10 +127,18 @@ const (
 	truncMark = "…"
 )
 
-// truncateField обрезает значение длиннее maxFieldBytes байт: оставляет
-// начало не длиннее maxFieldBytes−len(truncMark), не разрезая руну UTF-8, и
-// дописывает truncMark. Результат не длиннее maxFieldBytes.
+// truncateField приводит значение к корректному UTF-8 и обрезает его до
+// maxFieldBytes байт. Сначала каждая цепочка байтов, которые не складываются
+// в руну UTF-8 (путь "%ff" после декодирования), заменяется одним U+FFFD
+// (strings.ToValidUTF8) — и у коротких значений тоже: иначе обработчик логов
+// заменил бы каждый такой байт на U+FFFD (3 байта), и поле втрое превысило бы
+// предел. Затем значение длиннее maxFieldBytes обрезается до начала не
+// длиннее maxFieldBytes−len(truncMark), не разрезая руну, и получает
+// truncMark. Результат — корректный UTF-8 не длиннее maxFieldBytes.
 func truncateField(s string) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, string(utf8.RuneError))
+	}
 	if len(s) <= maxFieldBytes {
 		return s
 	}

@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
+### Исправлено
+
+- **`LongLived`**: ошибки снятия дедлайнов (`SetReadDeadline`, `SetWriteDeadline`) больше не отбрасываются молча — одна запись Debug `http long-lived deadlines not reset` с полями `read_err`, `write_err` в логгер сервера, если запрос прошёл через цепочку сервера. Запрос по-прежнему обслуживается ([ADR 0002](docs/adr/0002-implementation-clarifications.md), пункт 17).
+- **Лишний `WriteHeader`** (после окончательного статуса, `Write`, `Flush` или `Hijack`) больше не передаётся в `net/http`, чьё предупреждение указывало на внутреннюю обёртку, а в HTTP/2 не выводилось вовсе. Вместо него — запись Warn `http: superfluous response.WriteHeader call` с полями `status`, `sent_status` и `caller` (место вызова в коде сервиса, кадры `net/http` пропускаются); у публичного сервера — с `request_id` и `trace_id`, у debug-сервера, где звеньев request-id и telemetry нет, — без них. Информационные 1xx до окончательного статуса передаются как раньше ([ADR 0002](docs/adr/0002-implementation-clarifications.md), пункт 18).
+- **Access-log**: `path` и `user_agent` с байтами не UTF-8 (путь `%ff`) писались как есть: обработчик логов заменял каждый такой байт на U+FFFD (3 байта), и поле втрое превышало предел в 512 байт; цепочка байтов продолжения обрезалась до одной пометки `…`. Теперь каждая цепочка таких байтов заменяется одним U+FFFD (и у значений короче предела), и результат — корректный UTF-8 не длиннее 512 байт ([ADR 0002](docs/adr/0002-implementation-clarifications.md), пункт 16).
+
+### Изменено
+
+- `network.protocol.version` вычисляется один раз на запрос.
+- Тесты: бенчмарк `BenchmarkChain`, телеметрия паники после заголовков, baggage при `IgnoreRemoteContext`, крайние случаи CORS (несколько `Origin`, метод вне списка в preflight, `Origin: null`), `HEAD` на пробы debug-сервера. Ошибок они не нашли.
+- Документация: примечание о `Drain` в плане v0.1, правило `Vary` при `*` в спецификации.
+
 ## [0.1.0] - 2026-12-20
 
 Первый выпуск. Требует `github.com/a1exv1/go-platform-core` v0.4.0 и Go 1.26. Решения — [спецификация](docs/superpowers/specs/2026-12-20-httpserver-design.md) и [ADR 0001–0004](docs/adr/).
@@ -33,5 +47,6 @@
 
 Ничего: первый выпуск. Сервису на `httpserver` — `terminationGracePeriodSeconds` 40s при умолчаниях `lifecycle`, пробы и PodMonitor на debug-порт 8081, debug-порт не публиковать наружу, не обслуживать `http.DefaultServeMux` (README, «Безопасность»).
 
-[Unreleased]: https://github.com/a1exv1/go-platform-httpserver/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/a1exv1/go-platform-httpserver/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/a1exv1/go-platform-httpserver/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/a1exv1/go-platform-httpserver/releases/tag/v0.1.0

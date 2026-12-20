@@ -20,6 +20,13 @@ const goroutineLabel = "httpserver-test"
 // наследуют метки создателя, поэтому метку несут горутина Serve и всё, что
 // она порождает: горутины соединений HTTP/1, serverConn и readFrames HTTP/2,
 // горутины обработчиков потоков.
+//
+// Предел метода: метку не несут горутины, которые сервер запускает не из
+// горутин с меткой. Это обратные вызовы time.AfterFunc (их горутину создаёт
+// рантайм таймеров, метки создателя таймера не наследуются) и горутины,
+// порождённые из горутины, которая вызывает Stop (здесь это горутина теста).
+// Утечку в них тест не заметит; если сервер начнёт запускать горутины так,
+// их нужно проверять отдельно.
 func startLabeled(t *testing.T, s *Server) string {
 	t.Helper()
 	pprof.Do(t.Context(), pprof.Labels(goroutineLabel, t.Name()), func(ctx context.Context) {
@@ -80,7 +87,9 @@ func waitNoServerGoroutines(t *testing.T) {
 
 // TestNoGoroutinesAfterStop: после Stop горутин сервера нет (спецификация,
 // «Тесты»): HTTP/1 и h2c с открытыми соединениями клиента, после Drain и
-// после принудительного Close.
+// после принудительного Close. Горутины, запущенные time.AfterFunc или из
+// горутины, которая вызывает Stop, тест не видит: предел метода описан у
+// startLabeled.
 func TestNoGoroutinesAfterStop(t *testing.T) {
 	t.Parallel()
 

@@ -121,10 +121,11 @@ func (s *Server) telemetry(next http.Handler) http.Handler {
 		if r.TLS != nil {
 			scheme = "https"
 		}
+		proto := protocolVersion(r)
 
 		opts := []trace.SpanStartOption{
 			trace.WithSpanKind(trace.SpanKindServer),
-			trace.WithAttributes(requestAttrs(r, method, known, scheme, route)...),
+			trace.WithAttributes(requestAttrs(r, method, known, scheme, proto, route)...),
 		}
 		carrier := propagation.HeaderCarrier(r.Header)
 		if t.ignore {
@@ -146,7 +147,7 @@ func (s *Server) telemetry(next http.Handler) http.Handler {
 		completed := false
 		defer func() {
 			t.active.Add(ctx, -1, method, scheme)
-			t.finish(ctx, span, st, rw, completed, time.Since(start), method, scheme, protocolVersion(r), route)
+			t.finish(ctx, span, st, rw, completed, time.Since(start), method, scheme, proto, route)
 		}()
 		next.ServeHTTP(rw, r.WithContext(ctx))
 		completed = true
@@ -222,13 +223,13 @@ func spanName(method string, known bool, route string) string {
 
 // requestAttrs — атрибуты спана, известные до обработчика (semconv HTTP
 // server v1.45). Путь без query; query не пишется (может содержать секреты).
-func requestAttrs(r *http.Request, method httpconv.RequestMethodAttr, known bool, scheme, route string) []attribute.KeyValue {
+func requestAttrs(r *http.Request, method httpconv.RequestMethodAttr, known bool, scheme, proto, route string) []attribute.KeyValue {
 	attrs := make([]attribute.KeyValue, 0, 10)
 	attrs = append(attrs,
 		semconv.HTTPRequestMethodKey.String(string(method)),
 		semconv.URLPath(r.URL.Path),
 		semconv.URLScheme(scheme),
-		semconv.NetworkProtocolVersion(protocolVersion(r)),
+		semconv.NetworkProtocolVersion(proto),
 	)
 	if !known {
 		attrs = append(attrs, semconv.HTTPRequestMethodOriginal(r.Method))

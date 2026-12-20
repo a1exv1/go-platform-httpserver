@@ -33,6 +33,9 @@ type requestState struct {
 	stopping        <-chan struct{}
 	requestID       string
 	clientRequestID string // присланный X-Request-Id при IgnoreRemoteContext
+	// logger — логгер сервера (WithLogger): LongLived пишет в него ошибки
+	// снятия дедлайнов. Задаётся звеном state и не меняется.
+	logger *slog.Logger
 }
 
 // snapshot возвращает итог, маршрут и присланный клиентом request-id.
@@ -111,6 +114,7 @@ func (s *Server) state(next http.Handler) http.Handler {
 		st := &requestState{
 			route:    routeOf(pattern),
 			stopping: s.stopping,
+			logger:   s.opts.logger,
 		}
 		ctx := context.WithValue(r.Context(), requestStateKey{}, st)
 		next.ServeHTTP(w, r.WithContext(ctx))
