@@ -334,7 +334,7 @@ task --list      # все задачи
 
 Общие задачи, версии инструментов и эталон конфига golangci-lint живут в [go-platform-ci](https://github.com/a1exv1/go-platform-ci): `Taskfile.yml` подключает его `taskfiles/go.yml` по тегу, CI вызывает его reusable workflow той же версии. При первом запуске Task спросит, доверять ли удалённому Taskfile (`--trusted-hosts github.com` — без вопроса); затем он берётся из кеша `.task/`. `.golangci.yml` собирается задачей `lint-config` из эталона и [.golangci.local.yml](.golangci.local.yml) и не коммитится.
 
-`examples/` — отдельный модуль (`replace ../`): connect, protobuf и vanguard не попадают в `go.mod` библиотеки. Те же задачи запускаются в `examples/`; после правки `examples/testdata/proto` — `task generate` там же. Временные меры CI для второго модуля — [ADR 0004](docs/adr/0004-examples-module-ci.md).
+`examples/` — отдельный модуль (`replace ../`): connect, protobuf и vanguard не попадают в `go.mod` библиотеки. Те же задачи запускаются в `examples/`; после правки `examples/testdata/proto` — `task generate` там же. Свежесть `examples/gen/` проверяет `generate-check` в CI.
 
 Renovate (пресет `library` из go-platform-ci) обновляет версию go-platform-ci, а в `go.mod` открывает только PR `[SECURITY]` для уязвимых прямых зависимостей. Остальные зависимости поднимаются вручную (`task deps-outdated`, затем `go get <модуль>@<версия>` и `task tidy`), потому что каждая версия в `go.mod` становится минимальной для всех сервисов.
 
