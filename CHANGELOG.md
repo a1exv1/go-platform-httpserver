@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
 ### Исправлено
 
 - **`LongLived`**: ошибки снятия дедлайнов (`SetReadDeadline`, `SetWriteDeadline`) больше не отбрасываются молча — одна запись Debug `http long-lived deadlines not reset` с полями `read_err`, `write_err` в логгер сервера, если запрос прошёл через цепочку сервера. Запрос по-прежнему обслуживается ([ADR 0002](docs/adr/0002-implementation-clarifications.md), пункт 17).
@@ -45,5 +47,6 @@
 
 Ничего: первый выпуск. Сервису на `httpserver` — `terminationGracePeriodSeconds` 40s при умолчаниях `lifecycle`, пробы и PodMonitor на debug-порт 8081, debug-порт не публиковать наружу, не обслуживать `http.DefaultServeMux` (README, «Безопасность»).
 
-[Unreleased]: https://github.com/a1exv1/go-platform-httpserver/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/a1exv1/go-platform-httpserver/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/a1exv1/go-platform-httpserver/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/a1exv1/go-platform-httpserver/releases/tag/v0.1.0
