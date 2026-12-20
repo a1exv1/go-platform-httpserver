@@ -114,6 +114,8 @@ return fmt.Errorf("httpserver: stop: forced close: %w", context.DeadlineExceeded
   - `TestDrainIdempotentAndSafe`: `Drain` до `Start`, дважды, после `Stop` — без паники.
 - [ ] **Step 2:** FAIL. **Step 3:** реализовать (флаг `atomic.Bool` + `SetKeepAlivesEnabled(false)` под мьютексом сервера). **Step 4:** PASS на `go1.26` и `go1.27` (`GOTOOLCHAIN=go1.26.12 go test -race -run Drain ./...`). **Commit:** `feat: add drain with connection close and http2 goaway`.
 
+> Примечание после выпуска: реализация отличается от шага 3. После финального ревью `Drain` не вызывает `SetKeepAlivesEnabled(false)`, а только ставит флаг для `Connection: close` — см. [ADR 0002, пункт 14](../../adr/0002-implementation-clarifications.md). План оставлен как был.
+
 ### Task 5: LongLived и Stopping
 
 **Files:** Create `longlived.go`, `longlived_test.go`. Modify state-звено: ctx несёт `s.stopping`.
