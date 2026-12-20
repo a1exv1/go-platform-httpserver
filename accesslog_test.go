@@ -402,18 +402,33 @@ func TestTruncateField(t *testing.T) {
 			want: strings.Repeat("я", (maxFieldBytes-len(truncMark))/2) + truncMark,
 		},
 		{
-			// Путь "%ff…" после декодирования — байты 0xFF, не UTF-8: каждый
-			// становится U+FFFD (3 байта), предел считается по результату.
+			// Путь "%ff…" после декодирования — байты 0xFF, не UTF-8: подряд
+			// идущие неверные байты становятся одним U+FFFD (strings.ToValidUTF8).
 			name: "invalid bytes",
 			in:   "/" + strings.Repeat("\xff", 2000),
-			want: "/" + strings.Repeat("\uFFFD", (maxFieldBytes-len(truncMark)-1)/3) + truncMark,
+			want: "/\uFFFD",
+		},
+		{
+			// Значение короче предела тоже исправляется: иначе обработчик
+			// логов заменил бы каждый байт на U+FFFD (3 байта) и поле втрое
+			// превысило бы предел.
+			name: "500 bytes \\xff",
+			in:   strings.Repeat("\xff", 500),
+			want: "\uFFFD",
+		},
+		{
+			// После замены значение длиннее предела: обрезка идёт по уже
+			// исправленной строке.
+			name: "short interleaved invalid bytes",
+			in:   strings.Repeat("a\xff", 250),
+			want: strings.Repeat("a\uFFFD", (maxFieldBytes-len(truncMark))/4) + "a" + truncMark,
 		},
 		{
 			// Одни байты продолжения: отступ к началу руны не должен съесть
 			// всё значение.
 			name: "continuation bytes",
 			in:   "a" + strings.Repeat("\x80", 2000),
-			want: "a" + strings.Repeat("\uFFFD", (maxFieldBytes-len(truncMark)-1)/3) + truncMark,
+			want: "a\uFFFD",
 		},
 		{
 			// Оборванная руна прямо перед границей: в результат не попадает
@@ -455,8 +470,8 @@ func TestAccessLogTruncatesLongFields(t *testing.T) {
 
 	// Путь из байтов 0xFF (%ff): обработчик логов заменил бы каждый на U+FFFD
 	// (3 байта), и запись вышла бы за предел.
-	req = httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("%ff", 2000), nil)
-	req.Header.Set("User-Agent", strings.Repeat("\xff", 2000))
+	req = httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a%ff", 2000), nil)
+	req.Header.Set("User-Agent", strings.Repeat("a\xff", 2000))
 	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
 
 	recs := buf.find(t, accessLogMsg)
