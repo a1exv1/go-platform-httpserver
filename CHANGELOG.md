@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-19
+## [0.1.0] - 2026-12-20
 
 Первый выпуск. Требует `github.com/a1exv1/go-platform-core` v0.4.0 и Go 1.26. Решения — [спецификация](docs/superpowers/specs/2026-12-20-httpserver-design.md) и [ADR 0001–0004](docs/adr/).
 
