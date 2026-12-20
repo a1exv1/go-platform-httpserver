@@ -1,6 +1,6 @@
 # 0004. CI второго модуля `examples/`
 
-Статус: принято, временные меры до `go-platform-ci` v0.6.0 · 2026-12-20
+Статус: заменено · 2026-12-20. Временные меры сняты переходом на `go-platform-ci` v0.6.0: пресет Renovate читает `examples/`, `generate-check` проверяет `examples/gen/` (генерация — из `go:generate` в `examples/generate.go`), PR `[SECURITY]` поднимает оба `go.mod` одной веткой. Текст ниже — история.
 
 ## Контекст
 

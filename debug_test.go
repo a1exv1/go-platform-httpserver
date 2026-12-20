@@ -215,7 +215,9 @@ func TestPublicServerDoesNotServeDefaultServeMux(t *testing.T) {
 	t.Parallel()
 
 	const path = "/debug/pprof/"
-	if _, pattern := http.DefaultServeMux.Handler(httptest.NewRequest(http.MethodGet, path, http.NoBody)); pattern == "" {
+	//nolint:forbidigo // предусловие теста: читаем DefaultServeMux, чтобы убедиться, что pprof на нём есть
+	mux := http.DefaultServeMux
+	if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, path, http.NoBody)); pattern == "" {
 		t.Fatalf("DefaultServeMux has no %s: test precondition (net/http/pprof import) broken", path)
 	}
 
