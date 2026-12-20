@@ -11,8 +11,12 @@ import (
 	"github.com/a1exv1/go-platform-httpserver/internal/respwriter"
 )
 
-// panicMessage — сообщение записи со стеком паники.
-const panicMessage = "http handler panic"
+const (
+	// panicMessage — сообщение записи со стеком паники.
+	panicMessage = "http handler panic"
+	// superfluousMessage — сообщение записи о лишнем WriteHeader.
+	superfluousMessage = "http: superfluous response.WriteHeader call"
+)
 
 // recoverer — звено recover. Паника до отправки заголовков: ответ 500 без
 // тела и без заголовков обработчика (остаются только платформенные, см.
@@ -29,10 +33,20 @@ const panicMessage = "http handler panic"
 // в захваченное соединение, а только пробрасывает http.ErrAbortHandler.
 //
 // Обёртку ResponseWriter создаёт telemetry; без неё (debug-сервер) recover
-// оборачивает сам.
+// оборачивает сам. Здесь же обёртке задаётся запись о лишнем WriteHeader:
+// recover есть в обеих цепочках и стоит после request-id, поэтому запись
+// несёт request_id и trace_id.
 func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rw := wrapResponse(w)
+		ctx := r.Context()
+		rw.OnSuperfluous(func(code, sent int, caller string) {
+			s.opts.logger.LogAttrs(ctx, slog.LevelWarn, superfluousMessage,
+				slog.Int("status", code),
+				slog.Int("sent_status", sent),
+				slog.String("caller", caller),
+			)
+		})
 		defer func() {
 			v := recover()
 			if v == nil {

@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -228,5 +232,121 @@ func TestWriterHijackSuccess(t *testing.T) {
 	}
 	if w.Status() != http.StatusSwitchingProtocols || !w.WroteHeader() {
 		t.Errorf("after Hijack status=%d wroteHeader=%v; want 101 true", w.Status(), w.WroteHeader())
+	}
+}
+
+// codesWriter — ResponseWriter, который запоминает все вызовы WriteHeader.
+type codesWriter struct {
+	h     http.Header
+	codes []int
+}
+
+func (w *codesWriter) Header() http.Header         { return w.h }
+func (w *codesWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (w *codesWriter) WriteHeader(code int)        { w.codes = append(w.codes, code) }
+
+// superfluousCall — один вызов обработчика лишнего WriteHeader.
+type superfluousCall struct {
+	code, sent int
+	caller     string
+}
+
+// nextLine — «файл:строка» строки, следующей за вызовом nextLine.
+func nextLine() string {
+	_, file, line, _ := runtime.Caller(1)
+	return fmt.Sprintf("%s:%d", filepath.Base(file), line+1)
+}
+
+func TestWriterSuperfluousWriteHeader(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		do        func(w http.ResponseWriter) string // возвращает ожидаемое место вызова
+		wantCodes []int
+		wantCalls []superfluousCall // caller сравнивается с результатом do
+	}{
+		{
+			name: "second WriteHeader not forwarded",
+			do: func(w http.ResponseWriter) string {
+				w.WriteHeader(http.StatusAccepted)
+				at := nextLine()
+				w.WriteHeader(http.StatusInternalServerError)
+				return at
+			},
+			wantCodes: []int{http.StatusAccepted},
+			wantCalls: []superfluousCall{{code: http.StatusInternalServerError, sent: http.StatusAccepted}},
+		},
+		{
+			name: "after implicit 200",
+			do: func(w http.ResponseWriter) string {
+				_, _ = w.Write([]byte("x"))
+				at := nextLine()
+				w.WriteHeader(http.StatusNotFound)
+				return at
+			},
+			wantCalls: []superfluousCall{{code: http.StatusNotFound, sent: http.StatusOK}},
+		},
+		{
+			name: "net/http frames skipped",
+			do: func(w http.ResponseWriter) string {
+				w.WriteHeader(http.StatusAccepted)
+				at := nextLine()
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return at
+			},
+			wantCodes: []int{http.StatusAccepted},
+			wantCalls: []superfluousCall{{code: http.StatusInternalServerError, sent: http.StatusAccepted}},
+		},
+		{
+			name: "informational before final forwarded",
+			do: func(w http.ResponseWriter) string {
+				w.WriteHeader(http.StatusEarlyHints)
+				w.WriteHeader(http.StatusEarlyHints)
+				w.WriteHeader(http.StatusCreated)
+				return ""
+			},
+			wantCodes: []int{http.StatusEarlyHints, http.StatusEarlyHints, http.StatusCreated},
+		},
+		{
+			name: "informational after final",
+			do: func(w http.ResponseWriter) string {
+				w.WriteHeader(http.StatusCreated)
+				at := nextLine()
+				w.WriteHeader(http.StatusEarlyHints)
+				return at
+			},
+			wantCodes: []int{http.StatusCreated},
+			wantCalls: []superfluousCall{{code: http.StatusEarlyHints, sent: http.StatusCreated}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			inner := &codesWriter{h: http.Header{}}
+			w := respwriter.Wrap(inner)
+			var calls []superfluousCall
+			w.OnSuperfluous(func(code, sent int, caller string) {
+				calls = append(calls, superfluousCall{code: code, sent: sent, caller: caller})
+			})
+			at := tt.do(w)
+
+			if tt.wantCodes != nil && !slices.Equal(inner.codes, tt.wantCodes) {
+				t.Errorf("forwarded codes = %v, want %v", inner.codes, tt.wantCodes)
+			}
+			if len(calls) != len(tt.wantCalls) {
+				t.Fatalf("superfluous calls = %+v, want %d", calls, len(tt.wantCalls))
+			}
+			for i, c := range calls {
+				want := tt.wantCalls[i]
+				if c.code != want.code || c.sent != want.sent || !strings.Contains(c.caller, at) {
+					t.Errorf("call %d = %+v; want code %d sent %d caller containing %q", i, c, want.code, want.sent, at)
+				}
+				if strings.Contains(c.caller, "respwriter.go") {
+					t.Errorf("caller %q points into respwriter", c.caller)
+				}
+			}
+		})
 	}
 }

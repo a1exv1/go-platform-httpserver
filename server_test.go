@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -251,5 +254,84 @@ func TestIdleTimeoutNegativeKeepsConnection(t *testing.T) {
 	var ne net.Error
 	if !errors.As(err, &ne) || !ne.Timeout() {
 		t.Fatalf("idle read = %v, want client deadline timeout (server must keep the connection)", err)
+	}
+}
+
+// TestSuperfluousWriteHeaderNamesCaller: повторный WriteHeader не доходит до
+// net/http (иначе его предупреждение указало бы на обёртку respwriter), а
+// пишется одной записью Warn с местом вызова в коде обработчика.
+func TestSuperfluousWriteHeaderNamesCaller(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		h2c   bool
+		error bool // повторный вызов через http.Error: кадры net/http пропускаются
+	}{
+		{name: "http1"},
+		{name: "h2c", h2c: true},
+		{name: "http1 via http.Error", error: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			logger, buf := newTestLogger()
+			s, err := New(testConfig(), WithLogger(logger))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// nextLine — «файл:строка» строки, следующей за вызовом nextLine.
+			nextLine := func() string {
+				_, file, line, _ := runtime.Caller(1)
+				return fmt.Sprintf("%s:%d", filepath.Base(file), line+1)
+			}
+			callers := make(chan string, 1)
+			s.Handle("GET /x", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusAccepted)
+				if tt.error {
+					callers <- nextLine()
+					http.Error(w, "boom", http.StatusInternalServerError)
+				} else {
+					callers <- nextLine()
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			base := startServer(t, s)
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = s.Stop(ctx)
+			})
+
+			resp, err := get(t.Context(), newClient(t, tt.h2c), base+"/x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusAccepted {
+				t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusAccepted)
+			}
+			buf.waitFor(t, accessLogMsg)
+
+			var found []map[string]any
+			for _, r := range buf.records(t) {
+				if msg, _ := r["msg"].(string); strings.Contains(msg, "superfluous") {
+					found = append(found, r)
+				}
+			}
+			if len(found) != 1 {
+				t.Fatalf("superfluous records = %d, want 1; log:\n%s", len(found), buf.String())
+			}
+			wantCaller := <-callers
+			rec := fmt.Sprint(found[0])
+			if !strings.Contains(rec, wantCaller) || strings.Contains(rec, "respwriter") {
+				t.Errorf("record %s: want caller %s, not respwriter", rec, wantCaller)
+			}
+			if found[0]["level"] != "WARN" || found[0]["request_id"] == nil {
+				t.Errorf("record %s: want level WARN with request_id", rec)
+			}
+		})
 	}
 }

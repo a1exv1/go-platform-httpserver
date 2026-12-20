@@ -6,9 +6,13 @@ package respwriter
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"path"
+	"runtime"
+	"strings"
 )
 
 // Writer — обёртка ResponseWriter. Не безопасна для одновременного вызова,
@@ -24,6 +28,7 @@ type Writer struct {
 	status      int
 	written     int64
 	wroteHeader bool
+	superfluous func(code, sent int, caller string)
 }
 
 // Wrap оборачивает w.
@@ -37,13 +42,53 @@ func (w *Writer) Header() http.Header {
 }
 
 // WriteHeader передаёт статус дальше. Запоминается первый окончательный
-// статус; 1xx, кроме 101 Switching Protocols, окончательным не считается.
+// статус; 1xx, кроме 101 Switching Protocols, окончательным не считается и
+// до окончательного передаётся сколько угодно раз.
+//
+// Вызов после окончательного статуса (или после Write, Flush, Hijack) лишний.
+// Если задан OnSuperfluous, такой вызов дальше не передаётся, а уходит в
+// обработчик OnSuperfluous с местом вызова: предупреждение net/http
+// «superfluous response.WriteHeader call» указало бы на эту обёртку, а не на
+// код, который ошибся. Без OnSuperfluous вызов передаётся как есть.
 func (w *Writer) WriteHeader(code int) {
+	if w.wroteHeader && w.superfluous != nil {
+		w.superfluous(code, w.status, callerOutside())
+		return
+	}
 	if !w.wroteHeader && (code < 100 || code > 199 || code == http.StatusSwitchingProtocols) {
 		w.status = code
 		w.wroteHeader = true
 	}
 	w.w.WriteHeader(code)
+}
+
+// OnSuperfluous задаёт обработчик лишнего WriteHeader: code — статус лишнего
+// вызова, sent — уже отправленный, caller — «функция (файл:строка)» первого
+// кадра вне net/http и этого пакета. Не безопасен для одновременного вызова с
+// WriteHeader.
+func (w *Writer) OnSuperfluous(f func(code, sent int, caller string)) {
+	w.superfluous = f
+}
+
+// selfPrefix — префикс имён функций этого пакета в кадрах стека.
+const selfPrefix = "github.com/a1exv1/go-platform-httpserver/internal/respwriter."
+
+// callerOutside — первый кадр стека вне net/http и этого пакета, в формате
+// net/http: «функция (файл:строка)». Так net/http называет место лишнего
+// WriteHeader, пропуская свои кадры (http.Error и др.).
+func callerOutside() string {
+	var pcs [16]uintptr
+	n := runtime.Callers(2, pcs[:]) // 0 — Callers, 1 — callerOutside
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		if !strings.HasPrefix(f.Function, "net/http.") && !strings.HasPrefix(f.Function, selfPrefix) {
+			return fmt.Sprintf("%s (%s:%d)", f.Function, path.Base(f.File), f.Line)
+		}
+		if !more {
+			return "unknown"
+		}
+	}
 }
 
 // Write пишет тело; первая запись без WriteHeader означает статус 200.
