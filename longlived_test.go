@@ -2,9 +2,11 @@ package httpserver
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -85,6 +87,10 @@ func TestLongLivedSurvivesWriteTimeout(t *testing.T) {
 				if a["status"] != 200.0 || a["response_size"] != float64(len("firstsecond")) {
 					t.Fatalf("access-log status=%v response_size=%v; want 200 %d", a["status"], a["response_size"], len("firstsecond"))
 				}
+				// Дедлайны сняты: записи об ошибке нет.
+				if recs := buf.find(t, longLivedDeadlineMessage); len(recs) != 0 {
+					t.Fatalf("deadline records = %v; want none", recs)
+				}
 				return
 			}
 			if err == nil {
@@ -161,5 +167,74 @@ func TestStoppingWithoutServer(t *testing.T) {
 
 	if ch := Stopping(context.Background()); ch != nil {
 		t.Fatalf("Stopping(Background) = %v, want nil", ch)
+	}
+}
+
+// deadlineFailWriter — ResponseWriter, у которого снятие дедлайнов
+// завершается ошибкой (не http.ErrNotSupported).
+type deadlineFailWriter struct {
+	*httptest.ResponseRecorder
+}
+
+var errDeadline = errors.New("deadline: connection gone")
+
+func (deadlineFailWriter) SetReadDeadline(time.Time) error  { return errDeadline }
+func (deadlineFailWriter) SetWriteDeadline(time.Time) error { return errDeadline }
+
+// TestLongLivedLogsDeadlineErrors: ошибка снятия дедлайнов видна в логе
+// сервера (Debug, одна запись на запрос, с request_id), а запрос всё равно
+// обслуживается.
+func TestLongLivedLogsDeadlineErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		w       func() http.ResponseWriter
+		wantErr string
+	}{
+		{
+			name:    "not supported",
+			w:       func() http.ResponseWriter { return httptest.NewRecorder() },
+			wantErr: http.ErrNotSupported.Error(),
+		},
+		{
+			name:    "deadline error",
+			w:       func() http.ResponseWriter { return deadlineFailWriter{httptest.NewRecorder()} },
+			wantErr: errDeadline.Error(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			logger, buf := newTestLogger()
+			s, err := New(Config{}, WithLogger(logger))
+			if err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			s.Handle("/", LongLived(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })))
+			s.Handler().ServeHTTP(tt.w(), httptest.NewRequest(http.MethodGet, "/", nil))
+
+			if !called {
+				t.Fatal("handler not called")
+			}
+			recs := buf.find(t, longLivedDeadlineMessage)
+			if len(recs) != 1 {
+				t.Fatalf("deadline records = %d, want 1; log:\n%s", len(recs), buf.String())
+			}
+			r := recs[0]
+			if r["level"] != "DEBUG" {
+				t.Errorf("level = %v, want DEBUG", r["level"])
+			}
+			for _, k := range []string{"read_err", "write_err"} {
+				if v, _ := r[k].(string); !strings.Contains(v, tt.wantErr) {
+					t.Errorf("%s = %q, want it to contain %q", k, v, tt.wantErr)
+				}
+			}
+			if r["request_id"] == nil || r["request_id"] == "" {
+				t.Errorf("request_id missing: %v", r)
+			}
+		})
 	}
 }

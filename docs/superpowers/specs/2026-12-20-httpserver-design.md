@@ -209,7 +209,7 @@ func WithCORSHeaders(allowed, exposed []string) Option   // заголовки �
   3. не успел — отмена `BaseContext` (обработчики видят `context.Canceled`) и `Shutdown` до `D − g/2`;
   4. не успел — `Close()` и ожидание выхода горутины `Serve` до `D`; ошибка `Stop` содержит `context.DeadlineExceeded` в цепочке.
   Без дедлайна в ctx — шаг 2 до отмены ctx, затем шаги 3–4 без ожидания. Повторный `Stop` и `Stop` без `Start` — `nil`.
-- **Таймауты и стримы.** `ReadTimeout`/`WriteTimeout` в HTTP/2 действуют на поток, поэтому `LongLived` снимает их через `http.ResponseController` (`SetReadDeadline`/`SetWriteDeadline` с нулевым временем). `WriteTimeout` 60s обрывает ответ дольше минуты: в README — как поднять `WRITE_TIMEOUT` или обернуть обработчик в `LongLived`.
+- **Таймауты и стримы.** `ReadTimeout`/`WriteTimeout` в HTTP/2 действуют на поток, поэтому `LongLived` снимает их через `http.ResponseController` (`SetReadDeadline`/`SetWriteDeadline` с нулевым временем). Ошибка сброса запрос не прерывает; если запрос прошёл через цепочку сервера, она пишется одной записью Debug в логгер сервера ([ADR 0002](../../adr/0002-implementation-clarifications.md), пункт 17). `WriteTimeout` 60s обрывает ответ дольше минуты: в README — как поднять `WRITE_TIMEOUT` или обернуть обработчик в `LongLived`.
 
 ### Debug-сервер
 
