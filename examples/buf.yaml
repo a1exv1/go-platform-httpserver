@@ -1,0 +1,13 @@
+# Модуль proto примера. Зависимость googleapis даёт google/api/annotations.proto
+# (правила google.api.http для REST через vanguard); версия закреплена в buf.lock.
+version: v2
+modules:
+  - path: testdata/proto
+deps:
+  - buf.build/googleapis/googleapis
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - WIRE_JSON

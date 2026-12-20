@@ -1,0 +1,17 @@
+# 0004. CI второго модуля `examples/`
+
+Статус: принято, временные меры до `go-platform-ci` v0.6.0 · 2026-12-20
+
+## Контекст
+
+`examples/` — отдельный модуль (`replace ../`), чтобы connect, protobuf, vanguard и gRPC не попали в `go.mod` библиотеки ([спецификация](../superpowers/specs/2026-12-20-httpserver-design.md), «Рецепты и пример»). CI проверяет его вторым вызовом общего workflow `go-library` с `working-directory: examples`. Общий CI `go-platform-ci` v0.5.0 рассчитан на один модуль в корне, и для второго модуля в нём есть три пробела.
+
+## Решения
+
+1. **Версия ci в `examples/Taskfile.yml`.** Пресет Renovate `library` ищет `?ref=` только в корневом `Taskfile.yml` (шаблон `^Taskfile`). Локальный `customManagers` в `renovate.json` находит его и в `examples/Taskfile.yml`; группа `go-platform-ci` поднимает оба `?ref=` вместе с версией workflow одним PR. **Удалить** после перехода на `go-platform-ci` v0.6.0: там шаблон пресета — `(^|/)Taskfile`.
+2. **Свежесть сгенерированного кода** `examples/gen/` в CI не проверяется: генерация идёт задачей `generate` через `buf` (плагины — `tool`-директивы `go.mod`), а не через `go:generate`, а задача `generate-check` v0.5.0 запускает только `go generate ./...` и потому изменений не видит. До `go-platform-ci` v0.6.0 после правки `testdata/proto` запускайте `task generate` в `examples/` и коммитьте результат.
+3. **PR `[SECURITY]` в корне** поднимает версию в `go.mod` корня, но не в `examples/go.mod`. Модуль примера с `replace ../` может потребовать `go mod tidy`, и job `examples` упадёт на `tidy-check`. До `go-platform-ci` v0.6.0 такой PR дополняют руками: `task tidy` в `examples/`.
+
+## Последствия
+
+- После выхода `go-platform-ci` v0.6.0: убрать `customManagers` из `renovate.json`, проверить, что `generate-check` видит `examples/`, и закрыть этот ADR пометкой «заменено».

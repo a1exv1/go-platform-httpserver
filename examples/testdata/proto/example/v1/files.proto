@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package example.v1;
+
+import "google/api/annotations.proto";
+
+// FilesService — сервис примера: унарные процедуры по Connect, gRPC, gRPC-Web
+// и REST (правило google.api.http).
+service FilesService {
+  // GetFile возвращает описание файла. Без побочных эффектов: Connect принимает GET,
+  // vanguard отдаёт по REST GET /v1/files/{id}.
+  rpc GetFile(GetFileRequest) returns (GetFileResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (google.api.http) = {get: "/v1/files/{id}"};
+  }
+
+  // Slow отвечает, только когда сервис его отпустит: тест остановки проверяет,
+  // что активный запрос дорабатывает.
+  rpc Slow(SlowRequest) returns (SlowResponse);
+}
+
+message GetFileRequest {
+  string id = 1;
+}
+
+message GetFileResponse {
+  string id = 1;
+  string name = 2;
+  // Значение собственного пропагатора, извлечённое из заголовков запроса.
+  string tenant = 3;
+}
+
+message SlowRequest {}
+
+message SlowResponse {
+  string status = 1;
+}
