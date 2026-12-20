@@ -1,6 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>a1exv1/go-platform-ci//renovate/library#v0.5.0"],
+  "semanticCommits": "enabled",
   "customManagers": [
     {
       "description": "Версия ci в include Taskfile модуля examples/: пресет ищет только корневой Taskfile; группа go-platform-ci поднимает оба ?ref= вместе с workflow",
