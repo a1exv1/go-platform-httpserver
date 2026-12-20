@@ -40,7 +40,7 @@ func LongLived(h http.Handler) http.Handler {
 // логгер сервера из состояния запроса; без middleware ядра — ничего.
 func logDeadlineErrors(ctx context.Context, readErr, writeErr error) {
 	st := stateFrom(ctx)
-	if st == nil || st.logger == nil {
+	if st == nil || st.logger == nil || !st.logger.Enabled(ctx, slog.LevelDebug) {
 		return
 	}
 	attrs := make([]slog.Attr, 0, 2)
