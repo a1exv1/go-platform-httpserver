@@ -242,7 +242,7 @@ func TestIdleTimeoutNegativeKeepsConnection(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 
-	// Ждём втрое дольше ReadTimeout: сервер не должен закрыть соединение,
+	// Ждём вшестеро дольше ReadTimeout: сервер не должен закрыть соединение,
 	// поэтому чтение кончается нашим дедлайном, а не EOF.
 	if err := conn.SetReadDeadline(time.Now().Add(6 * readTimeout)); err != nil {
 		t.Fatal(err)
