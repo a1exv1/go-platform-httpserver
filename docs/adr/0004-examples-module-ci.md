@@ -12,6 +12,8 @@
 2. **Свежесть сгенерированного кода** `examples/gen/` в CI не проверяется: генерация идёт задачей `generate` через `buf` (плагины — `tool`-директивы `go.mod`), а не через `go:generate`, а задача `generate-check` v0.5.0 запускает только `go generate ./...` и потому изменений не видит. До `go-platform-ci` v0.6.0 после правки `testdata/proto` запускайте `task generate` в `examples/` и коммитьте результат.
 3. **PR `[SECURITY]` в корне** поднимает версию в `go.mod` корня, но не в `examples/go.mod`. Модуль примера с `replace ../` может потребовать `go mod tidy`, и job `examples` упадёт на `tidy-check`. До `go-platform-ci` v0.6.0 такой PR дополняют руками: `task tidy` в `examples/`.
 
+4. **Renovate не видел `examples/` вовсе** (найдено 2026-12-20 при подключении Renovate к `go-platform-connect`). `config:recommended` включает `:ignoreModulesAndTests`, а тот кладёт `**/examples/**` в `ignorePaths`; опция не сливается (`mergeable: false`). Поэтому `customManagers` из пункта 1 не срабатывал, а `examples/go.mod` не получал PR `[SECURITY]`. `renovate.json` задаёт `ignorePaths` без `examples/`; `examples/go.mod`, как и `go.mod` библиотеки, обновляется только по уязвимостям. Правка пресета — дело `go-platform-ci`: шаблон `(^|/)Taskfile` в v0.6.0 без неё не поможет.
+
 ## Последствия
 
-- После выхода `go-platform-ci` v0.6.0: убрать `customManagers` из `renovate.json`, проверить, что `generate-check` видит `examples/`, и закрыть этот ADR пометкой «заменено».
+- После выхода `go-platform-ci` v0.6.0: убрать `customManagers` из `renovate.json` (если пресет больше не игнорирует `examples/` — и `ignorePaths` с правилом для `examples/go.mod`), проверить, что `generate-check` видит `examples/`, и закрыть этот ADR пометкой «заменено».
