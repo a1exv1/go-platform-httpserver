@@ -1,8 +1,10 @@
 package httpserver
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -229,5 +231,70 @@ func TestPublicServerDoesNotServeDefaultServeMux(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("public GET %s = %d, want 404", path, resp.StatusCode)
+	}
+}
+
+// TestDebugProbesHead — HEAD на пробы (шаблон "GET /…" ServeMux принимает и
+// HEAD) отвечает тем же статусом, что GET, и без тела.
+func TestDebugProbesHead(t *testing.T) {
+	t.Parallel()
+
+	hl := health.New(health.WithLogger(slog.New(slog.DiscardHandler)))
+	s := newDebugForTest(t, testConfig(), hl, nil)
+	base := startServer(t, s)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	})
+	c := newClient(t, false)
+
+	do := func(method, path string) (int, int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, base+path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close() //nolint:errcheck // тест
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("%s %s body: %v", method, path, err)
+		}
+		return resp.StatusCode, len(b)
+	}
+	check := func() {
+		t.Helper()
+		for _, path := range []string{"/livez", "/readyz", "/startupz"} {
+			getCode, _ := do(http.MethodGet, path)
+			headCode, n := do(http.MethodHead, path)
+			if headCode != getCode || n != 0 {
+				t.Errorf("HEAD %s = %d with %d body bytes; want %d (as GET) and no body", path, headCode, n, getCode)
+			}
+		}
+	}
+	check() // до MarkStarted: readyz и startupz — 503
+	hl.MarkStarted()
+	check()
+
+	// Клиент net/http тело ответа на HEAD не читает вовсе: на проводе
+	// после заголовков ничего нет.
+	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", s.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close() //nolint:errcheck // тест
+	if _, err := io.WriteString(conn, "HEAD /readyz HTTP/1.1\r\nHost: probe\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(raw), "HTTP/1.1 200 ") || !strings.HasSuffix(string(raw), "\r\n\r\n") {
+		t.Errorf("raw HEAD response = %q; want 200 and nothing after headers", raw)
 	}
 }

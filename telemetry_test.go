@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
@@ -696,5 +698,97 @@ func TestSplitHostPortAndProto(t *testing.T) {
 		if got := protocolVersion(&http.Request{ProtoMajor: tt.major, ProtoMinor: tt.minor}); got != tt.want {
 			t.Errorf("protocolVersion(%d.%d) = %q, want %q", tt.major, tt.minor, got, tt.want)
 		}
+	}
+}
+
+// TestTelemetryPanicAfterHeaders — паника после отправки заголовков: recover
+// рвёт ответ (http.ErrAbortHandler), а telemetry всё равно завершает спан
+// ошибкой, пишет длительность с error.type и возвращает active_requests к 0.
+func TestTelemetryPanicAfterHeaders(t *testing.T) {
+	t.Parallel()
+
+	env := newOtelEnv()
+	s, err := New(Config{}, append(env.options(), quiet)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "partial")
+		panic("secret")
+	}))
+	func() {
+		defer func() {
+			if v := recover(); v != http.ErrAbortHandler { //nolint:errorlint // проверяем значение паники
+				t.Errorf("panic = %v, want ErrAbortHandler", v)
+			}
+		}()
+		s.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+
+	span := env.onlySpan(t)
+	if span.Status().Code != codes.Error || span.Status().Description != "" {
+		t.Errorf("span status = %v %q, want Error without description", span.Status().Code, span.Status().Description)
+	}
+	a := spanAttrs(span)
+	if got := a["error.type"].AsString(); got != "500" {
+		t.Errorf("span error.type = %q, want 500", got)
+	}
+	if got := a["http.response.status_code"].AsInt64(); got != http.StatusOK {
+		t.Errorf("span status_code = %d, want 200 (sent before the panic)", got)
+	}
+
+	m := env.metric(t, "http.server.request.duration")
+	if m == nil {
+		t.Fatal("no duration metric")
+	}
+	hdps := m.Data.(metricdata.Histogram[float64]).DataPoints
+	if len(hdps) != 1 || hdps[0].Count != 1 {
+		t.Fatalf("duration data points = %+v, want one with count 1", hdps)
+	}
+	if got := setAttrs(hdps[0].Attributes)["error.type"].AsString(); got != "500" {
+		t.Errorf("metric error.type = %q, want 500", got)
+	}
+
+	am := env.metric(t, "http.server.active_requests")
+	if am == nil {
+		t.Fatal("http.server.active_requests not recorded")
+	}
+	for _, dp := range am.Data.(metricdata.Sum[int64]).DataPoints {
+		if dp.Value != 0 {
+			t.Errorf("active_requests = %d after panic, want 0", dp.Value)
+		}
+	}
+}
+
+// TestIgnoreRemoteContextBaggage — при IgnoreRemoteContext baggage клиента в
+// контекст запроса не попадает; без него — попадает (контроль).
+func TestIgnoreRemoteContextBaggage(t *testing.T) {
+	t.Parallel()
+
+	for _, ignore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ignore=%v", ignore), func(t *testing.T) {
+			t.Parallel()
+
+			prop := propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})
+			s, err := New(Config{IgnoreRemoteContext: ignore}, quiet, WithPropagator(prop))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			s.Handle("/", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				got = baggage.FromContext(r.Context()).Member("tenant").Value()
+			}))
+			req := remoteRequest("01")
+			req.Header.Set("Baggage", "tenant=t1")
+			s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+			want := "t1"
+			if ignore {
+				want = ""
+			}
+			if got != want {
+				t.Errorf("baggage tenant = %q, want %q", got, want)
+			}
+		})
 	}
 }
