@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -18,7 +19,8 @@ const accessLogMessage = "http request"
 // только если заданы в Outcome; client_request_id — только если задан.
 // request_id и trace_id добавляет из ctx логгер logx (см. WithLogger). Тела
 // и заголовки не пишутся. path и user_agent приходят от клиента: длиннее
-// maxFieldBytes (512 байт) они обрезаются по границе руны с пометкой "…".
+// maxFieldBytes (512 байт) они обрезаются по границе руны с пометкой "…"
+// (см. truncateField).
 //
 // status — отправленный HTTP-статус; 200, если обработчик ничего не записал и
 // вернулся; 0 (уровень Warn), если ответ оборвался паникой до заголовков.
@@ -127,14 +129,30 @@ const (
 
 // truncateField обрезает значение длиннее maxFieldBytes байт: оставляет
 // начало не длиннее maxFieldBytes−len(truncMark), не разрезая руну UTF-8, и
-// дописывает truncMark. Результат не длиннее maxFieldBytes.
+// дописывает truncMark. Байты, которые не складываются в руну UTF-8 (путь
+// "%ff" после декодирования), заменяются на U+FFFD, и предел считается уже
+// по замене: обработчик логов всё равно заменил бы их, и запись вышла бы за
+// предел. Результат — корректный UTF-8 не длиннее maxFieldBytes. Значение не
+// длиннее предела не меняется.
 func truncateField(s string) string {
 	if len(s) <= maxFieldBytes {
 		return s
 	}
-	n := maxFieldBytes - len(truncMark)
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	budget := maxFieldBytes - len(truncMark)
+	var b strings.Builder
+	b.Grow(maxFieldBytes)
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		piece := s[i : i+size]
+		if r == utf8.RuneError && size == 1 {
+			piece = string(utf8.RuneError)
+		}
+		if b.Len()+len(piece) > budget {
+			break
+		}
+		b.WriteString(piece)
+		i += size
 	}
-	return s[:n] + truncMark
+	b.WriteString(truncMark)
+	return b.String()
 }

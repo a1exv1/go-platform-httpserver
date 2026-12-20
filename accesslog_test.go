@@ -401,6 +401,27 @@ func TestTruncateField(t *testing.T) {
 			in:   strings.Repeat("я", maxFieldBytes),
 			want: strings.Repeat("я", (maxFieldBytes-len(truncMark))/2) + truncMark,
 		},
+		{
+			// Путь "%ff…" после декодирования — байты 0xFF, не UTF-8: каждый
+			// становится U+FFFD (3 байта), предел считается по результату.
+			name: "invalid bytes",
+			in:   "/" + strings.Repeat("\xff", 2000),
+			want: "/" + strings.Repeat("\uFFFD", (maxFieldBytes-len(truncMark)-1)/3) + truncMark,
+		},
+		{
+			// Одни байты продолжения: отступ к началу руны не должен съесть
+			// всё значение.
+			name: "continuation bytes",
+			in:   "a" + strings.Repeat("\x80", 2000),
+			want: "a" + strings.Repeat("\uFFFD", (maxFieldBytes-len(truncMark)-1)/3) + truncMark,
+		},
+		{
+			// Оборванная руна прямо перед границей: в результат не попадает
+			// ни её начало, ни замена, если та не помещается.
+			name: "broken rune at boundary",
+			in:   strings.Repeat("a", maxFieldBytes-len(truncMark)-1) + "\xe2\x82" + strings.Repeat("a", 100),
+			want: strings.Repeat("a", maxFieldBytes-len(truncMark)-1) + truncMark,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -432,11 +453,23 @@ func TestAccessLogTruncatesLongFields(t *testing.T) {
 	req.Header.Set("User-Agent", strings.Repeat("u", 2000))
 	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
 
-	r := buf.accessRecord(t)
-	for _, k := range []string{"path", "user_agent"} {
-		v, _ := r[k].(string)
-		if len(v) > maxFieldBytes || !strings.HasSuffix(v, truncMark) {
-			t.Errorf("%s: %d bytes, suffix %q; want ≤ %d bytes ending with %q", k, len(v), v[max(0, len(v)-8):], maxFieldBytes, truncMark)
+	// Путь из байтов 0xFF (%ff): обработчик логов заменил бы каждый на U+FFFD
+	// (3 байта), и запись вышла бы за предел.
+	req = httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("%ff", 2000), nil)
+	req.Header.Set("User-Agent", strings.Repeat("\xff", 2000))
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	recs := buf.find(t, accessLogMsg)
+	if len(recs) != 2 {
+		t.Fatalf("access records = %d, want 2", len(recs))
+	}
+	for _, r := range recs {
+		for _, k := range []string{"path", "user_agent"} {
+			v, _ := r[k].(string)
+			if len(v) > maxFieldBytes || !strings.HasSuffix(v, truncMark) || !utf8.ValidString(v) {
+				t.Errorf("%s: %d bytes, suffix %q, valid %v; want ≤ %d bytes, valid, ending with %q",
+					k, len(v), v[max(0, len(v)-8):], utf8.ValidString(v), maxFieldBytes, truncMark)
+			}
 		}
 	}
 }
